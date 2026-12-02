@@ -234,6 +234,9 @@ async def _cmd_check_async(args: argparse.Namespace) -> int:
     except (ValueError, FileNotFoundError, subprocess.TimeoutExpired) as e:
         return _error(f"JaCoCo run failed: {e}")
     output = run.stdout + run.stderr
+    if run.returncode != 0:          # failing tests do not fail this run (failure.ignore): the build did
+        tail = "\n".join(output.splitlines()[-30:])
+        return _error(f"the build failed, nothing was measured. Maven output:\n{tail}")
     if failures := failing_tests(output):
         lines = [ln for ln in output.splitlines() if ln.startswith("[ERROR]")][:20]
         return _error(f"{failures} test(s) fail without any mutation: fix them first — coverage and "

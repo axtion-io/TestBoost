@@ -343,6 +343,10 @@ def _coverage_gaps(project_path: str, session_dir: str, plugin, source_files: li
     except (ValueError, FileNotFoundError, subprocess.TimeoutExpired) as e:
         logger.error(f"JaCoCo run failed: {e}")
         return None
+    if result.returncode != 0:
+        logger.error("The build failed under JaCoCo, nothing was measured. Maven output (last 30 lines):\n"
+                     + "\n".join((result.stdout + result.stderr).splitlines()[-30:]))
+        return None
     coverage = read_reports(project_path)
     if not coverage:
         logger.error("No JaCoCo report produced. Maven output (last 30 lines):\n"

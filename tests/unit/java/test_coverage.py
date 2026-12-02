@@ -122,3 +122,21 @@ class TestGapsWithCoverage:
         assert rc == 1
         session = Path(get_current_session(str(initialized_project))["session_dir"])
         assert "status: failed" in (session / "coverage-gaps.md").read_text()
+
+
+def test_default_package_paths_have_no_double_slash(tmp_path):
+    """Review finding: JaCoCo names the default package "", which gave src/main/java//Foo.java."""
+    report = tmp_path / "target/site/jacoco/jacoco.xml"
+    report.parent.mkdir(parents=True)
+    report.write_text('<report name="d"><package name=""><sourcefile name="Foo.java">'
+                      '<line nr="3" mi="1" ci="0" mb="0" cb="0"/></sourcefile></package></report>')
+    assert list(read_reports(str(tmp_path))) == ["src/main/java/Foo.java"]
+
+
+def test_a_previous_report_is_never_read_as_this_run(tmp_path):
+    """Review finding: a build failing now left the last run's coverage to be read."""
+    from src.java.coverage import run_jacoco
+    _write_report(tmp_path)
+    with patch("subprocess.run", return_value=MagicMock(returncode=1, stdout="", stderr="BUILD FAILURE")):
+        run_jacoco(str(tmp_path), ["mvn", "test"], 10)
+    assert read_reports(str(tmp_path)) == {}

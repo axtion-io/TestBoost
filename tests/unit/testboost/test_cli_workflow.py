@@ -479,6 +479,22 @@ class TestCmdValidate:
             ("full" if full else "generated")
 
     @pytest.mark.asyncio
+    async def test_registered_killer_tests_are_validated_too(self, initialized_project):
+        """Review finding: after `killer`, validate ran only generation.md's tests, so a red
+        killer test was never run before `mutate`."""
+        from src.lib.cli import _cmd_validate_async
+
+        session_dir = self._generated(initialized_project, ["src/test/java/com/example/OrderServiceTest.java"])
+        update_step_file(str(session_dir), "killer-tests", STATUS_COMPLETED, "# Killer\n", data={
+            "generated_tests": [{"class": "com.example.OrderService",
+                                 "test_file": "src/test/java/com/example/OrderServiceKillerTest.java"}]})
+        ok = MagicMock(returncode=0, stdout="Tests run: 3", stderr="")
+        with patch("subprocess.run", return_value=ok) as run:
+            assert await _cmd_validate_async(argparse.Namespace(project_path=str(initialized_project),
+                                                                verbose=False, full=False)) == 0
+        assert "-Dtest=OrderServiceKillerTest,OrderServiceTest" in run.call_args_list[-1].args[0]
+
+    @pytest.mark.asyncio
     async def test_validate_without_generation(self, initialized_project):
         from src.lib.cli import _cmd_validate_async
         args = argparse.Namespace(project_path=str(initialized_project), verbose=False)

@@ -151,3 +151,15 @@ def test_a_removed_guard_is_shown_to_the_reviewer(demo):
     assert [(g["line"], g["code"].split(" {")[0]) for g in data["removed_guards"]] == [
         (19, "if (orderCents < 0 || weightGrams <= 0)")]
     assert "Guards removed or changed" in (demo / ".testboost/check/report.md").read_text()
+
+
+def test_a_build_that_fails_now_is_not_measured_with_an_older_report(demo, capsys):
+    """Review finding: --no-mutation passed on the previous run's JaCoCo report."""
+    from src.lib.commands.check_cmd import EXIT_ERROR
+    _check(demo, no_mutation=True, min_coverage=0.0)                # leaves a report behind
+    promo = demo / PROMO
+    promo.write_text(promo.read_text().replace("public int apply", "public int apply BROKEN"))
+    args = argparse.Namespace(project_path=str(demo), base=None, classes=None, min_coverage=0.0,
+                              min_mutation=0.0, no_mutation=True, target_tests=None)
+    assert cmd_check(args) == EXIT_ERROR
+    assert "the build failed, nothing was measured" in capsys.readouterr().err

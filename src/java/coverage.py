@@ -29,6 +29,10 @@ def jacoco_command(test_cmd: list[str]) -> list[str]:
 
 
 def run_jacoco(project_path: str, test_cmd: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+    """Run the suite under JaCoCo. Reports of an earlier run are deleted first: a build
+    that fails now must not leave yesterday's coverage to be read as today's."""
+    for report in Path(project_path).glob(f"**/{REPORT.as_posix()}"):
+        report.unlink()
     return subprocess.run(jacoco_command(test_cmd), cwd=project_path, capture_output=True, text=True,
                           timeout=timeout)
 
@@ -61,7 +65,8 @@ def read_reports(project_path: str) -> dict[str, dict[str, Any]]:
         root = ET.parse(report).getroot()
         for package in root.iter("package"):
             for source in package.iter("sourcefile"):
-                rel = f"{prefix}src/main/java/{package.get('name')}/{source.get('name')}"
+                package_dir = package.get("name") or ""            # "" = the default package
+                rel = f"{prefix}src/main/java/{package_dir + '/' if package_dir else ''}{source.get('name')}"
                 missed = [int(ln.get("nr", 0)) for ln in source.iter("line")
                           if int(ln.get("mi", 0)) > 0 and int(ln.get("ci", 0)) == 0]
                 partial = [int(ln.get("nr", 0)) for ln in source.iter("line")

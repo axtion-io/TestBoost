@@ -100,6 +100,12 @@ async def _cmd_validate_async(args: argparse.Namespace) -> int:
         gen_content = gen_file.read_text(encoding="utf-8")
         generated_files = _extract_json_field(gen_content, "generated") or []
         test_file_paths = [g["path"] for g in generated_files if g.get("path")]
+        # Registered killer tests are validated too (killer → validate → mutate cycle).
+        killer_file = Path(session_dir) / "killer-tests.md"
+        if killer_file.exists():
+            killers = _extract_json_field(killer_file.read_text(encoding="utf-8"), "generated_tests") or []
+            test_file_paths += [k["test_file"] for k in killers
+                                if k.get("test_file") and k["test_file"] not in test_file_paths]
 
         # Apply developer-provided test fixes from the answer payload
         if isinstance(validate_fixes, dict) and validate_fixes:

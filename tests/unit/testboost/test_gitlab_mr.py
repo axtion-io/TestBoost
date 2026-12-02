@@ -296,3 +296,82 @@ class TestUntaggedFenceAccepted:
             client=httpx.Client(transport=httpx.MockTransport(handler)),
         )
         assert out.exists()
+
+
+class TestFetchAnswerForkGuard:
+    """Defense in depth behind the webhook: an answer posted on a fork MR (or
+    a MR for another branch) must never be signed for this pipeline's branch."""
+
+    def _run(self, tmp_path, monkeypatch, mr_json):
+        from src.lib.gitlab_mr import fetch_answer
+
+        ctx = _make_session_with_question(tmp_path)
+        qid = ctx["question"]["question_id"]
+        _ci_env(monkeypatch)
+        monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature/x")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/notes"):
+                return httpx.Response(200, json=[{
+                    "author": {"username": "devuser"},
+                    "body": f"```json\n{{}}\n```\n<!-- testboost:question_id={qid} -->",
+                }])
+            return httpx.Response(200, json={"author": {"username": "devuser"}, **mr_json})
+
+        return fetch_answer(
+            str(tmp_path), output=tmp_path / "a.json",
+            client=httpx.Client(transport=httpx.MockTransport(handler)),
+        )
+
+    def test_rejects_fork_mr(self, tmp_path, monkeypatch):
+        from src.lib.gitlab_mr import GitLabConfigError
+        with pytest.raises(GitLabConfigError, match="fork"):
+            self._run(tmp_path, monkeypatch, {"source_project_id": 999, "source_branch": "feature/x"})
+        assert not (tmp_path / "a.json").exists()
+
+    def test_rejects_mr_of_another_branch(self, tmp_path, monkeypatch):
+        from src.lib.gitlab_mr import GitLabConfigError
+        with pytest.raises(GitLabConfigError, match="pipeline ref"):
+            self._run(tmp_path, monkeypatch, {"source_project_id": 123, "source_branch": "other"})
+
+    def test_accepts_same_project_same_branch(self, tmp_path, monkeypatch):
+        out = self._run(tmp_path, monkeypatch, {"source_project_id": 123, "source_branch": "feature/x"})
+        assert out.exists()
+
+
+class TestQuickActionInjection:
+    """Security audit: GitLab runs quick actions found at a line start of a note created by
+    the API — as the bot. What TestBoost posts can carry text from the merge request."""
+
+    def test_line_leading_slash_is_made_inert(self):
+        from src.lib.gitlab_mr import neutralize_quick_actions
+        body = neutralize_quick_actions("Report\n/approve\n  /merge\nsee a/b and `/x` mid-line")
+        assert "\n/approve" not in body and "\n  /merge" not in body
+        assert body.splitlines()[1] == "​/approve"
+        assert "see a/b and `/x` mid-line" in body
+
+    def test_a_question_not_signed_by_testboost_is_not_posted(self, tmp_path, monkeypatch):
+        from src.lib.gitlab_mr import GitLabConfigError, post_question
+        ctx = _make_session_with_question(tmp_path)
+        path = Path(ctx["session"]["session_dir"]) / "question.json"
+        forged = {**ctx["question"], "markdown_preview": "hi\n/approve\n/merge"}
+        path.write_text(json.dumps(forged))                     # committed in the MR, old signature
+        _ci_env(monkeypatch)
+        client = httpx.Client(transport=httpx.MockTransport(lambda r: pytest.fail("must not post")))
+        with pytest.raises(GitLabConfigError, match="not signed"):
+            post_question(str(tmp_path), client=client)
+
+    def test_sticky_report_is_neutralised_too(self, tmp_path, monkeypatch):
+        from src.lib.mr_report import post_gitlab
+        (tmp_path / ".testboost/check").mkdir(parents=True)
+        (tmp_path / ".testboost/check/report.md").write_text("## check\n/merge\n")
+        _ci_env(monkeypatch)
+        sent = {}
+
+        def handler(request):
+            if request.method == "GET":
+                return httpx.Response(200, json={"id": 1} if request.url.path.endswith("/user") else [])
+            sent["body"] = json.loads(request.content)["body"]
+            return httpx.Response(201, json={"id": 2})
+        post_gitlab(str(tmp_path), client=httpx.Client(transport=httpx.MockTransport(handler)))
+        assert "\n/merge" not in sent["body"] and "​/merge" in sent["body"]

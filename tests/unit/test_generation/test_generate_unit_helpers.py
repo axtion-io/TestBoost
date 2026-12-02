@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for the pure helpers of src.test_generation.generate_unit."""
 
-from pathlib import Path
 from types import SimpleNamespace
 
 from src.test_generation.generate_unit import (
@@ -10,7 +9,6 @@ from src.test_generation.generate_unit import (
     _detect_class_type,
     _detect_test_dependencies,
     _extract_token_usage,
-    _get_test_file_path,
     _validate_generated_imports,
 )
 
@@ -91,6 +89,35 @@ class TestAnalyzeClass:
         )
         info = _analyze_class(src)
         assert {"type": "UserRepository", "name": "userRepo"} in info["dependencies"]
+
+
+class TestTypeDeclaration:
+    """The file's type is its first declaration (seen on radio-planning: `Vaud`, a class
+    holding a nested `record Ferie`, was briefed as a record with no methods)."""
+
+    VAUD = (
+        "package ch.calendrier;\n"
+        "/** Fériés vaudois: this class computes … */\n"
+        "public final class Vaud {\n"
+        "    // record below is nested\n"
+        "    public record Ferie(LocalDate date, String nom) {}\n"
+        "    public static List<Ferie> feriesVaud(int annee) { return List.of(); }\n"
+        "}\n"
+    )
+
+    def test_nested_record_does_not_hide_the_class(self):
+        info = _analyze_class(self.VAUD)
+        assert (info["class_name"], info["is_record"]) == ("Vaud", False)
+        assert [m["name"] for m in info["methods"]] == ["feriesVaud"]
+
+    def test_comment_mentioning_class_is_not_a_declaration(self):
+        info = _analyze_class("// the class Helper is gone\npublic record Point(int x, Money m) {}\n")
+        assert (info["class_name"], info["is_record"]) == ("Point", True)
+        assert info["dependencies"] == [{"type": "Money", "name": "m"}]
+
+    def test_annotations_before_the_type_are_kept(self):
+        info = _analyze_class("@Service\npublic class Billing { public int total() { return 1; } }")
+        assert info["annotations"] == ["Service"]
 
 
 class TestDetectClassType:
@@ -184,8 +211,25 @@ class TestExtractTokenUsage:
         assert usage == {"prompt_tokens": None, "completion_tokens": None, "total_tokens": None}
 
 
-class TestGetTestFilePath:
-    def test_maps_main_to_test_and_suffixes(self, tmp_path):
-        src = tmp_path / "src/main/java/com/x/OrderService.java"
-        result = _get_test_file_path(tmp_path, src)
-        assert result == Path("src/test/java/com/x/OrderServiceTest.java")
+class TestCountTests:
+    """Test methods reported in generation.md / killer-tests.md."""
+
+    def test_junit5_annotations_and_pytest_functions(self):
+        from src.lib.prompt_utils import count_tests
+
+        java = ("@Test void a() {}\n@ParameterizedTest @CsvSource({\"1\"}) void b(int x) {}\n"
+                "@RepeatedTest(3) void c() {}\n@TestFactory Stream<DynamicTest> d() {}\n"
+                "// @TestInstance is not a test\n@DisplayName(\"Test\") class TestUtilsTest {}")
+        assert count_tests(java) == 4
+        assert count_tests("def test_a():\n    pass\n\nasync def test_b():\n    pass\ndef helper_test_c(): pass\n") == 2
+        assert count_tests("class Empty {}") == 0
+
+
+def test_class_analysis_is_not_quadratic_on_hostile_source():
+    """Security audit: `Foo(` repeated without a closing paren made the constructor regex
+    quadratic (~70 s at 320 KB). An analysed project is untrusted input."""
+    import time
+    src = "public class Foo {\n" + "Foo(" * 80_000 + "\n}"
+    started = time.perf_counter()
+    _analyze_class(src)
+    assert time.perf_counter() - started < 5

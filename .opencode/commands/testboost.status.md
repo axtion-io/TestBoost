@@ -35,4 +35,4 @@ bash scripts/tb-status.sh <project_path>
 
 ## CRITICAL: Failure Protocol
 
-**If the bash command above fails**, report the error to the user and suggest running `python -m testboost status <path>` directly. Do NOT fabricate status output.
+**If the bash command above fails**, report the error to the user and suggest running `testboost status <path>` directly. Do NOT fabricate status output.

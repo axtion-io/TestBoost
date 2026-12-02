@@ -15,15 +15,66 @@ from typing import Any
 from src.java.parsing_utils import (
     _analyze_jpa_fields,
     _extract_balanced_parens,
-    _extract_public_signatures,
     _is_primitive_type,
     _parse_parameters,
 )
+from src.java.pom import pom_child, pom_findall, pom_text
 from src.lib.llm import get_llm
 from src.lib.logging import get_logger
-from src.lib.prompt_utils import load_prompt_template, render_template
+from src.lib.prompt_utils import (
+    count_tests,
+    extract_code_block,
+    load_prompt_template,
+    render_template,
+    response_text,
+)
 
 logger = get_logger(__name__)
+
+
+def build_generation_context(
+    project_path: str,
+    source_file: str,
+    class_type: str | None = None,
+    conventions: dict[str, Any] | None = None,
+    test_requirements: list[dict[str, Any]] | None = None,
+    class_index: dict[str, dict[str, Any]] | None = None,
+    test_examples: list[dict[str, str]] | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """Read and analyze a source file into the test generation context.
+
+    Returns (context, source_code), or (None, error message) when the source
+    cannot be read. Shared by the LLM generation and the agent mode
+    (`testboost context`), so both see exactly the same context.
+    """
+    source_path = Path(source_file)
+    if not source_path.exists():
+        source_path = Path(project_path) / source_file
+        if not source_path.exists():
+            return None, f"Source file not found: {source_file}"
+    try:
+        source_code = source_path.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        return None, f"Failed to read source file: {e}"
+
+    class_info = _analyze_class(source_code)
+    context = {
+        "class_name": class_info["class_name"],
+        "package": class_info["package"],
+        "class_type": class_type or _detect_class_type(source_code, class_info),
+        "methods": class_info["methods"],
+        "dependencies": class_info["dependencies"],
+        "annotations": class_info["annotations"],
+        "conventions": conventions or {},
+        "test_requirements": test_requirements or [],
+        "imports": class_info.get("imports", []),
+        "is_record": class_info.get("is_record", False),
+        "source_code": source_code,
+        "project_path": project_path,
+        "class_index": class_index,
+        "test_examples": test_examples,
+    }
+    return context, source_code
 
 
 async def generate_adaptive_tests(
@@ -31,7 +82,6 @@ async def generate_adaptive_tests(
     source_file: str,
     class_type: str | None = None,
     conventions: dict[str, Any] | None = None,
-    coverage_target: float = 80,
     test_requirements: list[dict[str, Any]] | None = None,
     class_index: dict[str, dict[str, Any]] | None = None,
     test_examples: list[dict[str, str]] | None = None,
@@ -45,73 +95,41 @@ async def generate_adaptive_tests(
         source_file: Path to the source file to generate tests for
         class_type: Classification of the class (controller, service, etc.)
         conventions: Test conventions to follow
-        coverage_target: Target code coverage percentage
-        test_requirements: Optional list of specific test requirements from impact analysis
+        test_requirements: Scenarios the tests must cover (edge cases, answers)
+        class_index: Project class index built by `analyze` (dependency types)
+        test_examples: Existing project tests used as style references
+        prompt_template_dir: The technology plugin's prompt directory
 
     Returns:
-        JSON string with generated test code and metadata
+        JSON string: success, test_code, class_type and context
+        (class_name, package). Where the test is written is the plugin's call.
     """
-    project_dir = Path(project_path)
-    source_path = Path(source_file)
+    context, source_or_error = build_generation_context(
+        project_path, source_file, class_type, conventions, test_requirements, class_index, test_examples,
+    )
+    if context is None:
+        return json.dumps({"success": False, "error": source_or_error})
 
-    if not source_path.exists():
-        # Try as relative path
-        source_path = project_dir / source_file
-        if not source_path.exists():
-            return json.dumps({"success": False, "error": f"Source file not found: {source_file}"})
+    logger.info("generating_tests_with_llm", class_name=context["class_name"])
+    test_code = await _generate_test_code_with_llm(
+        context, source_or_error, prompt_template_dir=prompt_template_dir,
+    )
 
-    # Read source code
-    try:
-        source_code = source_path.read_text(encoding="utf-8", errors="replace")
-    except Exception as e:
-        return json.dumps({"success": False, "error": f"Failed to read source file: {e}"})
-
-    # Analyze source file
-    class_info = _analyze_class(source_code)
-
-    # Auto-detect class type if not provided
-    if not class_type:
-        class_type = _detect_class_type(source_code, class_info)
-
-    # Generate test file path
-    test_file_path = _get_test_file_path(project_dir, source_path)
-
-    # Build test generation context
-    context = {
-        "class_name": class_info["class_name"],
-        "package": class_info["package"],
-        "class_type": class_type,
-        "methods": class_info["methods"],
-        "dependencies": class_info["dependencies"],
-        "annotations": class_info["annotations"],
-        "conventions": conventions or {},
-        "coverage_target": coverage_target,
-        "test_requirements": test_requirements or [],
-        "imports": class_info.get("imports", []),
-        "is_record": class_info.get("is_record", False),
-        "source_code": source_code,
-        "project_path": project_path,
-        "class_index": class_index,
-        "test_examples": test_examples,
-    }
-
-    # Generate test code using LLM
-    logger.info("generating_tests_with_llm", class_name=class_info["class_name"])
-    test_code = await _generate_test_code_with_llm(context, source_code, prompt_template_dir=prompt_template_dir)
-
-    results = {
+    return json.dumps({
         "success": True,
-        "source_file": str(source_path),
-        "test_file": str(test_file_path),
-        "class_type": class_type,
+        "class_type": context["class_type"],
         "test_code": test_code,
-        "methods_covered": len(class_info["methods"]),
-        "estimated_coverage": min(coverage_target, 85),
-        "test_count": test_code.count("@Test") or test_code.count("def test_"),
-        "context": context,
-    }
+        "context": {"class_name": context["class_name"], "package": context["package"]},
+    })
 
-    return json.dumps(results, indent=2)
+
+_KEY_DEPENDENCIES = (
+    "lombok", "junit", "mockito", "spring-boot-starter-test",
+    "spring-boot-starter-data-jpa", "spring-boot-starter-web", "h2",
+)
+
+# spring-boot-starter-test bundles JUnit 5, Mockito, AssertJ and Hamcrest.
+_SPRING_BOOT_STARTER_TEST_FLAGS = ("has_mockito", "has_assertj", "has_hamcrest", "has_spring_test")
 
 
 @lru_cache(maxsize=16)
@@ -130,50 +148,30 @@ def _extract_project_context(project_path: str) -> str:
         return ""
 
     try:
-        tree = ET.parse(pom_file)
-        root = tree.getroot()
-        ns = {"m": "http://maven.apache.org/POM/4.0.0"}
-
+        root = ET.parse(pom_file).getroot()
         parts = ["## Project Technical Context\n"]
 
         # Java version
-        props = root.find("m:properties", ns) or root.find("properties")
-        if props is not None:
-            for tag in ["m:java.version", "java.version", "m:maven.compiler.source", "maven.compiler.source"]:
-                el = props.find(tag, ns) if tag.startswith("m:") else props.find(tag)
-                if el is not None and el.text:
-                    parts.append(f"- **Java version**: {el.text}")
-                    break
+        props = pom_child(root, "properties")
+        java_version = (
+            pom_text(props, "java.version")
+            or pom_text(props, "maven.compiler.release")
+            or pom_text(props, "maven.compiler.source")
+        )
+        if java_version:
+            parts.append(f"- **Java version**: {java_version}")
 
         # Spring Boot version from parent
-        parent = root.find("m:parent", ns)
-        if parent is None:
-            parent = root.find("parent")
-        if parent is not None:
-            parent_artifact = parent.find("m:artifactId", ns)
-            if parent_artifact is None:
-                parent_artifact = parent.find("artifactId")
-            parent_version = parent.find("m:version", ns)
-            if parent_version is None:
-                parent_version = parent.find("version")
-            if parent_artifact is not None and "spring-boot" in (parent_artifact.text or ""):
-                parts.append(f"- **Spring Boot version**: {parent_version.text if parent_version is not None else 'unknown'}")
+        parent = pom_child(root, "parent")
+        if "spring-boot" in (pom_text(parent, "artifactId") or ""):
+            parts.append(f"- **Spring Boot version**: {pom_text(parent, 'version') or 'unknown'}")
 
         # Key dependencies
-        key_deps = []
-        for dep_path in [".//m:dependency", ".//dependency"]:
-            use_ns = ns if dep_path.startswith(".//m:") else {}
-            for dep in root.findall(dep_path, use_ns) if use_ns else root.findall(dep_path):
-                artifact = dep.find("m:artifactId", ns) if use_ns else dep.find("artifactId")
-                version = dep.find("m:version", ns) if use_ns else dep.find("version")
-                if artifact is not None and artifact.text is not None and any(k in artifact.text for k in [
-                    "lombok", "junit", "mockito", "spring-boot-starter-test",
-                    "spring-boot-starter-data-jpa", "spring-boot-starter-web", "h2",
-                ]):
-                    ver = version.text if version is not None else "managed"
-                    key_deps.append(f"  - {artifact.text} ({ver})")
-            if key_deps:
-                break
+        key_deps = [
+            f"  - {pom_text(dep, 'artifactId')} ({pom_text(dep, 'version') or 'managed'})"
+            for dep in pom_findall(root, "dependency")
+            if any(k in (pom_text(dep, "artifactId") or "") for k in _KEY_DEPENDENCIES)
+        ]
 
         if key_deps:
             parts.append("- **Key dependencies**:")
@@ -208,44 +206,32 @@ def _detect_test_dependencies(project_path: str) -> dict[str, Any]:
         return result
 
     try:
-        tree = ET.parse(pom_file)
-        root = tree.getroot()
-        ns = {"m": "http://maven.apache.org/POM/4.0.0"}
-
+        root = ET.parse(pom_file).getroot()
         has_junit4 = False
         has_junit5 = False
 
-        for dep_path, use_ns in [(".//m:dependency", ns), (".//dependency", {})]:
-            deps = root.findall(dep_path, use_ns) if use_ns else root.findall(dep_path)
-            for dep in deps:
-                artifact = dep.find("m:artifactId", ns) if use_ns else dep.find("artifactId")
-                if artifact is None or not artifact.text:
-                    continue
-                aid = artifact.text
-
-                if aid in ("junit", "junit-dep"):
-                    has_junit4 = True
-                    result["available_deps"].append(aid)
-                elif aid in ("junit-jupiter", "junit-jupiter-api", "junit-jupiter-engine"):
-                    has_junit5 = True
-                    result["available_deps"].append(aid)
-                elif aid == "spring-boot-starter-test":
-                    # Spring Boot 2.2+ bundles JUnit 5; explicit junit dep overrides
-                    has_junit5 = True
-                    result["has_spring_test"] = True
-                    result["available_deps"].append(aid)
-                elif "mockito" in aid:
-                    result["has_mockito"] = True
-                    result["available_deps"].append(aid)
-                elif aid == "assertj-core":
-                    result["has_assertj"] = True
-                    result["available_deps"].append(aid)
-                elif "hamcrest" in aid:
-                    result["has_hamcrest"] = True
-                    result["available_deps"].append(aid)
-
-            if result["available_deps"]:
-                break
+        for dep in pom_findall(root, "dependency"):
+            aid = pom_text(dep, "artifactId")
+            if not aid:
+                continue
+            if aid in ("junit", "junit-dep"):
+                has_junit4 = True
+            elif aid in ("junit-jupiter", "junit-jupiter-api", "junit-jupiter-engine"):
+                has_junit5 = True
+            elif aid == "spring-boot-starter-test":
+                # Spring Boot 2.2+ bundles JUnit 5; explicit junit dep overrides
+                has_junit5 = True
+                for flag in _SPRING_BOOT_STARTER_TEST_FLAGS:
+                    result[flag] = True
+            elif "mockito" in aid:
+                result["has_mockito"] = True
+            elif aid == "assertj-core":
+                result["has_assertj"] = True
+            elif "hamcrest" in aid:
+                result["has_hamcrest"] = True
+            else:
+                continue
+            result["available_deps"].append(aid)
 
         # JUnit 5 wins when both are present
         if has_junit5:
@@ -331,64 +317,6 @@ def _build_framework_instructions(test_deps: dict[str, Any]) -> str:
     return "\n".join(parts) + "\n"
 
 
-@lru_cache(maxsize=32)
-def _find_existing_test_example(
-    project_path: str, package: str, skip_class: str = "",
-) -> str:
-    """Find an existing test file in the project as a style reference.
-
-    Returns formatted prompt section, or empty string if none found.
-    """
-    project_dir = Path(project_path)
-    test_dir = project_dir / "src" / "test" / "java"
-
-    if not test_dir.exists():
-        return ""
-
-    package_path = package.replace(".", "/")
-    skip_filename = f"{skip_class}Test.java" if skip_class else ""
-
-    test_files: list[Path] = []
-
-    # Look in same package first
-    same_pkg = test_dir / package_path
-    if same_pkg.exists():
-        test_files = sorted(same_pkg.glob("*Test.java"))
-
-    # Fallback: parent package
-    if not test_files:
-        parent_parts = package_path.split("/")[:-1]
-        if parent_parts:
-            parent_pkg = test_dir / "/".join(parent_parts)
-            if parent_pkg.exists():
-                test_files = sorted(parent_pkg.glob("*Test.java"))[:3]
-
-    # Fallback: any test file in the project
-    if not test_files:
-        test_files = sorted(test_dir.rglob("*Test.java"))[:5]
-
-    if not test_files:
-        return ""
-
-    for test_file in test_files:
-        if skip_filename and test_file.name == skip_filename:
-            continue
-        try:
-            content = test_file.read_text(encoding="utf-8", errors="replace")
-            lines = content.split("\n")[:80]
-            truncated = "\n".join(lines)
-            if len(content.split("\n")) > 80:
-                truncated += "\n// ... (truncated)"
-            return (
-                "\n## Existing Test Example (follow this style and imports):\n"
-                f"```java\n{truncated}\n```\n"
-            )
-        except Exception:
-            continue
-
-    return ""
-
-
 def _validate_generated_imports(test_code: str, test_deps: dict[str, Any]) -> list[str]:
     """Check that generated test imports match available dependencies."""
     warnings: list[str] = []
@@ -415,36 +343,12 @@ def _validate_generated_imports(test_code: str, test_deps: dict[str, Any]) -> li
     return warnings
 
 
-def _extract_dependency_signatures(project_path: str, dependencies: list[dict[str, Any]]) -> str:
-    """Find source files for dependency classes and extract their public method signatures."""
-    if not dependencies or not project_path:
-        return ""
-    project_dir = Path(project_path)
-    results = []
-    for dep in dependencies:
-        dep_type = dep.get("type", "").split("<")[0].strip()
-        if not dep_type or _is_primitive_type(dep_type):
-            continue
-        matches = list(project_dir.rglob(f"{dep_type}.java"))
-        if not matches:
-            continue
-        try:
-            source = matches[0].read_text(encoding="utf-8", errors="replace")
-            sigs = _extract_public_signatures(source)
-            if sigs:
-                results.append(f"**{dep_type}** (field: `{dep.get('name', dep_type)}`):\n{sigs}")
-        except Exception:
-            pass
-    return "\n".join(results)
-
-
 def _resolve_dependency_signatures_from_index(
     dependencies: list[dict[str, Any]], class_index: dict[str, dict[str, Any]]
 ) -> str:
     """Resolve dependency method signatures from the pre-built class index.
 
-    Replaces _extract_dependency_signatures() when a class_index is available.
-    Provides richer context: field types (fixes BigDecimal vs Double problems),
+    Provides precise context: field types (fixes BigDecimal vs Double problems),
     inheritance chain, and all public method signatures — without filesystem I/O.
     """
     results = []
@@ -481,18 +385,67 @@ def _resolve_dependency_signatures_from_index(
     return "\n\n".join(results)
 
 
-def _build_test_examples_section(test_examples: list[dict[str, str]]) -> str:
-    """Build the test style examples section from pre-extracted examples.
+MAX_PROMPT_EXAMPLES = 2
+# The head of a test file (imports, fixtures, first tests) carries the style.
+MAX_EXAMPLE_LINES = 80
 
-    Replaces _find_existing_test_example() (1 file, 80 lines) with
-    up to 3 complete examples (150 lines each).
-    """
+
+def _select_test_examples(test_examples: list[dict[str, str]], package: str) -> list[dict[str, str]]:
+    """The examples closest to the class under test: same package first, then the others
+    (in `analyze` order), at most MAX_PROMPT_EXAMPLES — style is shown, not repeated."""
+    package_dir = "/" + package.replace(".", "/") + "/" if package else None
+
+    def same_package(example: dict[str, str]) -> bool:
+        path = "/" + example.get("path", "").replace("\\", "/")
+        return bool(package_dir) and package_dir in path and "/" not in path.split(package_dir, 1)[1]
+
+    ranked = sorted(test_examples, key=lambda e: not same_package(e))   # stable: keeps analyze order
+    return ranked[:MAX_PROMPT_EXAMPLES]
+
+
+def _build_specific_rules(context: dict[str, Any], source_code: str, test_deps: dict[str, Any]) -> str:
+    """Rules that only apply to some classes, so that the prompt carries no irrelevant advice."""
+    rules: list[str] = []
+    if test_deps.get("has_mockito"):
+        rules.append("    - If using Mockito: verify() for interaction count, ArgumentCaptor for argument values")
+    sections = "\n".join(rules) + ("\n" if rules else "")
+    if re.search(r"\b(?:Mono|Flux)<", source_code):
+        sections += "\n## Reactive Types:\n- For Mono/Flux, use StepVerifier (reactor-test)\n"
+    jpa = context.get("is_jpa_entity") or context["class_type"] in ("model", "repository") or any(
+        a in ("Entity", "Table") for a in context.get("annotations", []))
+    if jpa:
+        sections += (
+            "\n## JPA Entity Guidelines (CRITICAL):\n"
+            "- NEVER call setId() on @GeneratedValue fields - use ReflectionTestUtils.setField(entity, \"id\", 1L)\n"
+            "- Use Optional.of(entity) for present values, Optional.empty() for not-found scenarios\n"
+            "- Use correct ID types (Long for JPA, not Integer)\n"
+            "- Check actual date field type before using date values\n"
+        )
+    return sections
+
+
+_EXTENDS = re.compile(r"\bclass\s+\w+(?:<[^>{]*>)?\s+extends\s+\w")
+
+REFLECTION_SECTION = (
+    "## Additional Java/Reflection Rules:\n"
+    "- Private parent fields: CANNOT be accessed in anonymous subclasses — use ReflectionTestUtils.setField() "
+    "or restructure\n"
+    "- Reflection: always call `field.setAccessible(true)` before `.get()` / `.getInt()` — declare "
+    "`throws Exception` on test method\n\n"
+)
+
+
+def _build_test_examples_section(test_examples: list[dict[str, str]]) -> str:
+    """Build the test style examples section (examples extracted by `analyze`)."""
     if not test_examples:
         return ""
     parts = ["\n## Existing Test Examples (follow this style and imports exactly):\n"]
     for example in test_examples[:3]:
         path = example.get("path", "unknown")
-        content = example.get("content", "")
+        lines = example.get("content", "").splitlines()
+        content = "\n".join(lines[:MAX_EXAMPLE_LINES])
+        if len(lines) > MAX_EXAMPLE_LINES:
+            content += f"\n// … ({len(lines) - MAX_EXAMPLE_LINES} more lines)"
         parts.append(f"### Example from `{path}`:\n```java\n{content}\n```\n")
     return "\n".join(parts)
 
@@ -538,8 +491,7 @@ async def fix_compilation_errors(
     )
 
     response = await llm.ainvoke(prompt)
-    raw = response.content if hasattr(response, "content") else str(response)
-    code = str(raw) if not isinstance(raw, str) else raw
+    raw = response_text(response)
 
     usage = _extract_token_usage(response)
     logger.debug(
@@ -549,11 +501,7 @@ async def fix_compilation_errors(
         **usage,
     )
 
-    if "```java" in code:
-        code = code.split("```java")[1].split("```")[0].strip()
-    elif "```" in code:
-        code = code.split("```")[1].split("```")[0].strip()
-    return code
+    return extract_code_block(raw)
 
 
 async def fix_test_runtime_errors(test_code: str, test_errors: str, class_name: str) -> str:
@@ -575,8 +523,7 @@ async def fix_test_runtime_errors(test_code: str, test_errors: str, class_name: 
     )
 
     response = await llm.ainvoke(prompt)
-    raw = response.content if hasattr(response, "content") else str(response)
-    code = str(raw) if not isinstance(raw, str) else raw
+    raw = response_text(response)
 
     usage = _extract_token_usage(response)
     logger.debug(
@@ -586,26 +533,18 @@ async def fix_test_runtime_errors(test_code: str, test_errors: str, class_name: 
         **usage,
     )
 
-    if "```java" in code:
-        code = code.split("```java")[1].split("```")[0].strip()
-    elif "```" in code:
-        code = code.split("```")[1].split("```")[0].strip()
-    return code
+    return extract_code_block(raw)
 
 
-async def _generate_test_code_with_llm(context: dict[str, Any], source_code: str, *, prompt_template_dir: str | None = None) -> str:
+def build_generation_prompt(
+    context: dict[str, Any], source_code: str, *, prompt_template_dir: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Render the unit-test generation prompt for a context.
+
+    Returns (prompt, test_deps). No LLM call: this is the prompt TestBoost
+    sends to its own LLM, and the one `testboost context` hands to a host
+    agent (Claude Code, OpenCode…) in agent mode.
     """
-    Generate test code using LLM for intelligent, context-aware tests.
-
-    Args:
-        context: Test generation context with class info, methods, dependencies
-        source_code: The original Java source code
-
-    Returns:
-        Generated test code as string
-    """
-    llm = get_llm()
-
     class_name = context["class_name"]
     package = context["package"]
     class_type = context["class_type"]
@@ -627,23 +566,12 @@ async def _generate_test_code_with_llm(context: dict[str, Any], source_code: str
     }
     framework_instructions = _build_framework_instructions(test_deps)
 
-    # Test style examples: use pre-extracted multi-examples when available,
-    # fall back to lazy single-file lookup.
-    existing_test_example = (
-        _build_test_examples_section(test_examples)
-        if test_examples
-        else (
-            _find_existing_test_example(project_path, package, class_name)
-            if project_path else ""
-        )
+    # Context built once by `analyze` (.testboost/analysis.md)
+    existing_test_example = _build_test_examples_section(_select_test_examples(test_examples or [], package))
+    dep_signatures = (
+        _resolve_dependency_signatures_from_index(dependencies, class_index)
+        if class_index else ""
     )
-
-    # Dependency signatures: use pre-built class index when available,
-    # fall back to lazy filesystem lookup.
-    if class_index:
-        dep_signatures = _resolve_dependency_signatures_from_index(dependencies, class_index)
-    else:
-        dep_signatures = _extract_dependency_signatures(project_path, dependencies)
     dep_section = ""
     if dep_signatures:
         dep_section = (
@@ -684,7 +612,7 @@ async def _generate_test_code_with_llm(context: dict[str, Any], source_code: str
 - **Case style**: {'snake_case' if naming.get('uses_snake_case') else 'camelCase'}
 - **Assertion style**: {assertions.get('dominant_style', 'assertj')} (use this, not others)
 - **Uses Mockito**: {'yes - use @Mock and @InjectMocks' if mocking.get('uses_mockito', True) else 'no'}
-- **Uses @MockBean**: {'yes - for Spring integration' if mocking.get('uses_spring_mock_bean') else 'no - use @Mock'}
+- **Uses @MockBean**: {'yes - for Spring integration' if mocking.get('uses_spring_mock_bean') else ('no - use @Mock' if mocking.get('uses_mockito', True) else 'no')}
 - **Uses @Nested classes**: {'yes' if setup.get('uses_nested') else 'no'}
 - **Uses @ParameterizedTest**: {'yes - prefer parameterized tests for similar scenarios' if setup.get('uses_parameterized') else 'no'}
 """
@@ -704,7 +632,7 @@ async def _generate_test_code_with_llm(context: dict[str, Any], source_code: str
     if class_type == "controller":
         class_type_instructions = f"""
 ## Controller-Specific Instructions:
-- Use {spring_runner}@WebMvcTest({{class_name}}.class) for test class annotation
+- Use {spring_runner}@WebMvcTest({class_name}.class) for test class annotation
 - Use @MockBean for service dependencies (NOT @Mock)
 - Use MockMvc for HTTP request testing
 - Test HTTP status codes, response body, and content type
@@ -729,11 +657,9 @@ async def _generate_test_code_with_llm(context: dict[str, Any], source_code: str
 """
 
     # Build prompt from template
-    methods_json = json.dumps(
-        [{"name": m["name"], "params": m.get("parameters", []), "return_type": m.get("return_type", "void")}
-         for m in methods],
-        indent=2,
-    )
+    methods_json = "".join(
+        f"\n  - `{m['name']}({m.get('parameters', '')})` → `{m.get('return_type', 'void')}`" for m in methods
+    ) or " none"
     test_requirements_section = (
         json.dumps(test_requirements, indent=2) if test_requirements
         else "Generate standard coverage tests for all public methods."
@@ -757,7 +683,28 @@ async def _generate_test_code_with_llm(context: dict[str, Any], source_code: str
         dependencies_json=json.dumps(dependencies, indent=2),
         methods_json=methods_json,
         test_requirements_section=test_requirements_section,
+        # Reflection advice only matters for a subclass (private parent fields).
+        reflection_section=REFLECTION_SECTION if _EXTENDS.search(source_code) else "",
+        specific_rules=_build_specific_rules(context, source_code, test_deps),
     )
+    return prompt, test_deps
+
+
+async def _generate_test_code_with_llm(context: dict[str, Any], source_code: str, *, prompt_template_dir: str | None = None) -> str:
+    """
+    Generate test code using LLM for intelligent, context-aware tests.
+
+    Args:
+        context: Test generation context with class info, methods, dependencies
+        source_code: The original Java source code
+
+    Returns:
+        Generated test code as string
+    """
+    llm = get_llm()
+    prompt, test_deps = build_generation_prompt(context, source_code, prompt_template_dir=prompt_template_dir)
+    class_name = context["class_name"]
+    class_type = context["class_type"]
 
     try:
         # Call LLM to generate tests
@@ -771,9 +718,7 @@ async def _generate_test_code_with_llm(context: dict[str, Any], source_code: str
         response = await llm.ainvoke(prompt)
 
         # Extract the test code from response
-        raw_content = response.content if hasattr(response, 'content') else str(response)
-        # Ensure test_code is a string (LangChain content can be str or list)
-        test_code: str = str(raw_content) if not isinstance(raw_content, str) else raw_content
+        test_code = response_text(response)
 
         usage = _extract_token_usage(response)
         logger.debug(
@@ -783,18 +728,10 @@ async def _generate_test_code_with_llm(context: dict[str, Any], source_code: str
             **usage,
         )
 
-        # Clean up any markdown code blocks if present
-        if "```java" in test_code:
-            test_code = test_code.split("```java")[1].split("```")[0].strip()
-        elif "```python" in test_code:
-            test_code = test_code.split("```python")[1].split("```")[0].strip()
-        elif "```" in test_code:
-            test_code = test_code.split("```")[1].split("```")[0].strip()
+        test_code = extract_code_block(test_code)
 
         # Validate that we got actual test code (technology-aware)
-        has_java_tests = "@Test" in test_code and "class" in test_code
-        has_python_tests = "def test_" in test_code
-        if not has_java_tests and not has_python_tests:
+        if count_tests(test_code) == 0:
             logger.warning(
                 "llm_generated_invalid_test",
                 class_name=class_name,
@@ -817,7 +754,7 @@ async def _generate_test_code_with_llm(context: dict[str, Any], source_code: str
         logger.info(
             "llm_test_generation_success",
             class_name=class_name,
-            test_count=test_code.count("@Test"),
+            test_count=count_tests(test_code),
         )
         return test_code
 
@@ -830,6 +767,15 @@ async def _generate_test_code_with_llm(context: dict[str, Any], source_code: str
         # CRITICAL: Do NOT silently fall back to templates.
         # If the LLM is unreachable, the error must propagate immediately.
         raise
+
+
+_TYPE_DECLARATION = re.compile(r"\b(class|record|interface|enum)\s+(\w+)")
+_COMMENTS = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+
+
+def _strip_comments(source_code: str) -> str:
+    """Java source without comments ('// this class …' must not read as a declaration)."""
+    return _COMMENTS.sub(lambda m: "\n" * m.group(0).count("\n"), source_code)
 
 
 def _analyze_class(source_code: str) -> dict[str, Any]:
@@ -861,39 +807,34 @@ def _analyze_class(source_code: str) -> dict[str, Any]:
     for match in import_pattern.finditer(source_code):
         imports.append(match.group(1))
 
-    # Check if this is a Java record
-    record_match = re.search(r"(?:public\s+)?record\s+(\w+)\s*\(([^)]*)\)", source_code)
-    if record_match:
-        info["class_name"] = record_match.group(1)
+    # The file's type is its FIRST type declaration: nested records/classes come later
+    # (e.g. `public final class Vaud { public record Ferie(...) {} … }` is Vaud, a class).
+    code = _strip_comments(source_code)
+    decl = _TYPE_DECLARATION.search(code)
+    if not decl:
+        return info
+    kind, info["class_name"] = decl.group(1), decl.group(2)
+
+    class_annotations = re.findall(r"@(\w+)(?:\([^)]{0,2000}\))?", code[:decl.start()])
+    annotations.extend(a for a in class_annotations if a in (
+        'Controller', 'RestController', 'Service', 'Repository', 'Component',
+        'RequestMapping', 'Timed', 'Transactional', 'Configuration', 'Bean',
+        'Slf4j', 'Log4j2', 'Data', 'Entity', 'Table', 'Document'
+    ))
+
+    if kind == "record":
         info["is_record"] = True
-        record_params = record_match.group(2)
-        for param in _parse_parameters(record_params):
+        components = _extract_balanced_parens(code, code.index("(", decl.end()))
+        for param in _parse_parameters(components):
             if not _is_primitive_type(param["type"]):
                 dependencies.append({"type": param["type"], "name": param["name"]})
         return info
-
-    # Extract class name
-    class_match = re.search(r"(?:public\s+)?(?:abstract\s+)?class\s+(\w+)", source_code)
-    if class_match:
-        info["class_name"] = class_match.group(1)
-
-    # Extract ALL class-level annotations (before the class declaration)
-    class_decl_match = re.search(r'(?:public\s+)?(?:abstract\s+)?class\s+\w+', source_code)
-    if class_decl_match:
-        before_class = source_code[:class_decl_match.start()]
-        class_annotations = re.findall(r'@(\w+)(?:\([^)]*\))?', before_class)
-        class_level_annots = [a for a in class_annotations if a in (
-            'Controller', 'RestController', 'Service', 'Repository', 'Component',
-            'RequestMapping', 'Timed', 'Transactional', 'Configuration', 'Bean',
-            'Slf4j', 'Log4j2', 'Data', 'Entity', 'Table', 'Document'
-        )]
-        annotations.extend(class_level_annots)
 
     # Extract constructor parameters for dependency injection
     class_name = info["class_name"]
     if class_name:
         constructor_pattern = re.compile(
-            rf"(?:public\s+)?{re.escape(class_name)}\s*\(([^)]*)\)",
+            rf"(?:public\s+)?{re.escape(class_name)}\s*\(([^)]{{0,2000}})\)",
             re.MULTILINE | re.DOTALL
         )
         for match in constructor_pattern.finditer(source_code):
@@ -918,8 +859,8 @@ def _analyze_class(source_code: str) -> dict[str, Any]:
         return_type = match.group(2)
         method_name = match.group(3)
 
-        if method_name == info["class_name"]:
-            continue
+        if method_name == info["class_name"] or return_type in ("record", "class", "interface", "enum"):
+            continue                       # constructor, or a nested type declaration
 
         # Filter private methods - they shouldn't be tested directly
         if visibility == "private":
@@ -974,22 +915,6 @@ def _detect_class_type(source_code: str, class_info: dict[str, Any]) -> str:
         return "utility"
 
 
-def _get_test_file_path(project_dir: Path, source_path: Path) -> Path:
-    """Generate test file path from source file path."""
-    relative = source_path.relative_to(project_dir)
-    parts = list(relative.parts)
-
-    if "main" in parts:
-        idx = parts.index("main")
-        parts[idx] = "test"
-
-    filename = parts[-1]
-    if filename.endswith(".java"):
-        parts[-1] = filename.replace(".java", "Test.java")
-
-    return Path(*parts)
-
-
 async def analyze_edge_cases(source_code: str, class_name: str, class_type: str) -> list[dict[str, Any]]:
     """Analyze a Java class for edge case test scenarios using the edge_case_analysis prompt.
 
@@ -1006,14 +931,8 @@ async def analyze_edge_cases(source_code: str, class_name: str, class_type: str)
 
     llm = get_llm()
     response = await llm.ainvoke(prompt)
-    raw = response.content if hasattr(response, "content") else str(response)
-    text = str(raw) if not isinstance(raw, str) else raw
-
-    # Extract JSON from response (may be wrapped in markdown fences)
-    if "```json" in text:
-        text = text.split("```json")[1].split("```")[0].strip()
-    elif "```" in text:
-        text = text.split("```")[1].split("```")[0].strip()
+    # JSON may be wrapped in markdown fences
+    text = extract_code_block(response_text(response))
 
     try:
         scenarios = json.loads(text)
@@ -1024,3 +943,83 @@ async def analyze_edge_cases(source_code: str, class_name: str, class_type: str)
         logger.warning("edge_case_analysis_parse_error", class_name=class_name)
 
     return []
+
+
+def build_agent_brief(
+    context: dict[str, Any],
+    source_file: str,
+    test_path: str,
+    *,
+    technology: str = "java-spring",
+    coverage: dict[str, Any] | None = None,
+) -> str:
+    """Short brief for a host agent (agent mode): what only TestBoost knows, not the whole prompt.
+
+    The agent reads the source itself; the brief gives where to write, the test stack actually
+    available, the detected conventions, the exact signatures of the dependencies (class index),
+    the parent class, what JaCoCo found uncovered, and which project tests to imitate.
+    """
+    class_name, package = context["class_name"], context["package"]
+    project_path = context.get("project_path", "")
+    class_index = context.get("class_index") or {}
+    lines = [
+        f"# Test to write: `{test_path}`",
+        "",
+        f"- **Class under test**: `{source_file}` — read it ({context['class_type']}"
+        + (f", package `{package}`" if package else "") + ")",
+    ]
+    if coverage:
+        lines.append(f"- **Current line coverage**: {coverage.get('line_pct')}%"
+                     + (f"; uncovered lines: {coverage['uncovered']}" if coverage.get("uncovered") else "")
+                     + (f"; lines with missed branches: {coverage['partial']}" if coverage.get("partial") else ""))
+
+    if technology == "python-pytest":
+        lines.append("- **Test stack**: pytest, `unittest.mock`")
+    else:
+        deps = _detect_test_dependencies(project_path) if project_path else {
+            "framework": "junit5", "has_mockito": True, "has_assertj": True, "available_deps": []}
+        stack = ["JUnit 4" if deps["framework"] == "junit4" else "JUnit 5"]
+        stack += [name for flag, name in (("has_assertj", "AssertJ"), ("has_mockito", "Mockito"),
+                                          ("has_hamcrest", "Hamcrest")) if deps.get(flag)]
+        missing = [name for flag, name in (("has_assertj", "AssertJ"), ("has_mockito", "Mockito"))
+                   if not deps.get(flag)]
+        lines.append(f"- **Test stack available**: {', '.join(stack)}"
+                     + (f" — NOT available: {', '.join(missing)}" if missing else ""))
+
+    conventions = context.get("conventions") or {}
+    if conventions.get("success", True) and conventions:
+        naming = conventions.get("naming", {}).get("dominant_pattern")
+        style = conventions.get("assertions", {}).get("dominant_style")
+        setup = conventions.get("setup_patterns", {})
+        flags = [name for key, name in (("uses_nested", "@Nested"), ("uses_parameterized", "@ParameterizedTest"))
+                 if setup.get(key)]
+        parts = [p for p in (f"naming `{naming}`" if naming and naming != "unknown" else "",
+                             f"assertions `{style}`" if style and style != "unknown" else "",
+                             f"uses {', '.join(flags)}" if flags else "") if p]
+        if parts:
+            lines.append(f"- **Project conventions**: {'; '.join(parts)}")
+
+    examples = _select_test_examples(context.get("test_examples") or [], package)
+    if examples:
+        lines.append("- **Style to imitate**: " + ", ".join(f"`{e['path']}`" for e in examples))
+
+    signatures = _resolve_dependency_signatures_from_index(context["dependencies"], class_index)
+    if signatures:
+        lines += ["", "## Dependencies (exact signatures — use these types in mocks and matchers)", "",
+                  signatures]
+    parent = class_index.get(class_name, {}).get("extends")
+    if parent and class_index.get(parent, {}).get("public_signatures"):
+        lines += ["", f"## Parent class `{parent}`", "", class_index[parent]["public_signatures"]]
+    if context.get("test_requirements"):
+        lines += ["", "## Scenarios to cover", "", json.dumps(context["test_requirements"], indent=2)]
+
+    lines += [
+        "",
+        "## Rules",
+        "",
+        "- Mutation-resistant: assert exact values (both branches, boundaries at/below/above), never "
+        "just non-null; derive expected values from the code or an independent source, never guess.",
+        "- Only real project classes and the libraries above: no stub/shadow classes.",
+        f"- Write this one file at `{test_path}`, then run `testboost generate <project> --agent`.",
+    ]
+    return "\n".join(lines) + "\n"

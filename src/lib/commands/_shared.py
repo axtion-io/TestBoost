@@ -112,3 +112,29 @@ def load_answer_for_step(
         logger.error(f"Answer expired: {e}")
         print(f"\nERROR: answer rejected — {e}", file=sys.stderr)
         return None, 1
+
+
+def filter_target_files(files: list[str], patterns: list[str] | None, logger,
+                        others: list[str] | None = None) -> list[str]:
+    """Keep the files matching any `--files` pattern (substring, `\\` or `/`).
+
+    No pattern keeps every file. A pattern that matches none of `files` (the
+    gaps) is looked up in `others` (every source file of the project): asking
+    for a class that already has a test is how one strengthens it. No match at
+    all is an error (empty list), never a silent fallback to every file.
+    """
+    if not patterns:
+        return list(files)
+    normalized = [p.replace("\\", "/") for p in patterns]
+
+    def matching(candidates: list[str]) -> list[str]:
+        return [f for f in candidates if any(p in f.replace("\\", "/") for p in normalized)]
+
+    kept = matching(files)
+    if not kept and others:
+        kept = matching(others)
+        if kept:
+            logger.info(f"Not a coverage gap, targeted as asked: {', '.join(kept)}")
+    if not kept:
+        logger.error(f"No source file matches --files {' '.join(patterns)}")
+    return kept

@@ -13,7 +13,7 @@ from src.lib.commands._shared import (
     _read_step_status,
     load_answer_for_step,
 )
-from src.lib.commands.generate_cmd import _attempt_compile_fix
+from src.lib.commands.generate_cmd import _attempt_compile_fix, _safe_test_target
 
 
 def cmd_mutate(args: argparse.Namespace) -> int:
@@ -41,19 +41,19 @@ async def _cmd_mutate_async(args: argparse.Namespace) -> int:
     session_dir = session["session_dir"]
     logger = MdLogger(session_dir, "mutation", verbose=getattr(args, "verbose", False))
 
-    # Check prerequisites: validation must have passed
+    # Prerequisite: validated tests. With --target-tests PIT's own green-suite
+    # check runs exactly those tests first, so no separate validation is needed.
     val_file = Path(session_dir) / "validation.md"
-    if not val_file.exists():
-        logger.error("Validation step not completed. Run `validate` first.")
-        return 1
-    val_status = _read_step_status(val_file)
+    val_status = _read_step_status(val_file) if val_file.exists() else "not run"
     if val_status != "completed":
-        logger.error(
-            f"Validation step has status '{val_status}'. "
-            "Tests must pass before running mutation testing. "
-            "Fix the failing tests and re-run `validate`."
-        )
-        return 1
+        if getattr(args, "target_tests", None):
+            logger.warn(f"Validation {val_status}: PIT checks that the --target-tests pass before mutating.")
+        else:
+            logger.error(
+                f"Validation step: {val_status}. Tests must pass before mutation testing: "
+                "run `validate`, or give `--target-tests` (PIT then checks those tests itself)."
+            )
+            return 1
 
     update_step_file(session_dir, "mutation", STATUS_IN_PROGRESS, "# Mutation Testing\n\nRunning PIT...")
 
@@ -85,7 +85,12 @@ async def _cmd_mutate_async(args: argparse.Namespace) -> int:
 
         mutation_score = pit_result.get("mutation_score", 0)
         mutations = pit_result.get("mutations", {})
-        surviving = pit_result.get("surviving_mutants", [])
+        # Declared equivalent mutants (`testboost equivalent`) are no killer-test targets and
+        # leave the denominator of the effective score.
+        from src.lib import equivalents
+        surviving, equivalent = equivalents.split(project_path, pit_result.get("surviving_mutants", []))
+        effective_score = equivalents.effective_score(mutations, len(equivalent))
+        meets_threshold = effective_score >= min_score
 
         logger.info(
             f"PIT complete: score={mutation_score}%, "
@@ -99,14 +104,18 @@ async def _cmd_mutate_async(args: argparse.Namespace) -> int:
         report_path = pit_result.get("report_path")
         analysis_json = await analyze_mutants(
             project_path, report_path=report_path, min_score=min_score,
+            exclude_ids=[m["id"] for m in equivalent],
         )
         analysis = json.loads(analysis_json)
 
         # Build report
         content = "# Mutation Testing Results\n\n"
         content += f"**Mutation score**: {mutation_score}%\n"
+        if equivalent:
+            content += (f"**Effective score**: {effective_score}% "
+                        f"({len(equivalent)} declared equivalent mutant(s) excluded)\n")
         content += f"**Threshold**: {min_score}%\n"
-        content += f"**Meets threshold**: {'Yes' if analysis.get('meets_threshold') else 'No'}\n\n"
+        content += f"**Meets threshold**: {'Yes' if meets_threshold else 'No'}\n\n"
 
         content += "## Summary\n\n"
         content += "| Metric | Count |\n"
@@ -156,16 +165,31 @@ async def _cmd_mutate_async(args: argparse.Namespace) -> int:
                 content += f"| `{p['class']}` | `{p['method']}` | {p['type']} | {p['count']} | {p['action']} |\n"
             content += "\n"
 
+        if equivalent:
+            content += "## Declared Equivalent Mutants\n\n| Id | Location | Mutation | Reason |\n|---|---|---|---|\n"
+            for m in equivalent:
+                content += (f"| `{m['id']}` | `{m['class'].rsplit('.', 1)[-1]}.{m['method']}` l.{m['line']} "
+                            f"| {m['description']} | {m['reason']} |\n")
+            content += "\n"
+
         if surviving:
-            content += f"\n**{len(surviving)} surviving mutants** can be targeted with `/testboost.killer`.\n"
+            content += "## Surviving Mutants\n\n| Id | Location | Mutation |\n|---|---|---|\n"
+            for m in surviving:
+                content += (f"| `{m['id']}` | `{m['class'].rsplit('.', 1)[-1]}.{m['method']}` l.{m['line']} "
+                            f"| {m['description']} |\n")
+            content += (f"\n**{len(surviving)} surviving mutants** can be targeted with `/testboost.killer`. "
+                        "One that no test can observe can be declared with "
+                        "`testboost equivalent <project> <id> --reason \"…\"`.\n")
 
         update_step_file(
             session_dir, "mutation", STATUS_COMPLETED, content,
             data={
                 "mutation_score": mutation_score,
-                "meets_threshold": analysis.get("meets_threshold", False),
+                "effective_score": effective_score,
+                "meets_threshold": meets_threshold,
                 "mutations": mutations,
                 "surviving_mutants": surviving,
+                "equivalent_mutants": equivalent,
                 "report_path": report_path,
                 "recommendations": recommendations,
             },
@@ -185,7 +209,10 @@ async def _cmd_mutate_async(args: argparse.Namespace) -> int:
         )
         return 1
 def cmd_killer(args: argparse.Namespace) -> int:
-    """Generate killer tests for surviving mutants."""
+    """Generate killer tests for surviving mutants (`--agent`: register the host agent's tests)."""
+    if getattr(args, "agent", False):
+        from src.lib.commands.agent_cmd import cmd_killer_agent
+        return cmd_killer_agent(args)
     return asyncio.run(_cmd_killer_async(args))
 
 
@@ -249,6 +276,9 @@ async def _cmd_killer_async(args: argparse.Namespace) -> int:
         # Read surviving mutants from mutation step
         mutation_content = mutation_file.read_text(encoding="utf-8")
         surviving_mutants = _extract_json_field(mutation_content, "surviving_mutants")
+        if surviving_mutants is not None:  # declared since the last `mutate`: no killer test
+            from src.lib import equivalents
+            surviving_mutants, _equivalent = equivalents.split(project_path, surviving_mutants)
 
         # Distinguish None (missing data / corrupt file) from [] (genuinely zero survivors)
         if surviving_mutants is None:
@@ -304,6 +334,9 @@ async def _cmd_killer_async(args: argparse.Namespace) -> int:
             return 1
 
         generated_tests = result.get("generated_tests", [])
+        skipped = result.get("skipped", [])
+        for item in skipped:
+            logger.warn(f"Killer tests skipped for {item.get('class')}: {item.get('reason')}")
 
         # --- HITL trigger: no killer tests produced + flag on → pause.
         # Pauses again even when hints were provided (the hints didn't work);
@@ -348,6 +381,19 @@ async def _cmd_killer_async(args: argparse.Namespace) -> int:
         content += f"**Surviving mutants targeted**: {result.get('total_mutants_targeted', 0)}\n"
         content += f"**Test classes generated**: {len(generated_tests)}\n"
         content += f"**Total test methods**: {result.get('total_tests', 0)}\n\n"
+        suggestions = result.get("equivalent_suggestions", [])
+        if suggestions:
+            content += ("## Suggested Equivalent Mutants\n\nThe LLM thinks no test can observe these "
+                        "mutants. Check each one, then confirm with "
+                        "`testboost equivalent <project> <id> --reason \"…\"`:\n\n")
+            for sug in suggestions:
+                content += f"- `{sug['id']}` ({sug['class'].rsplit('.', 1)[-1]}): {sug['reason']}\n"
+            content += "\n"
+        if skipped:
+            content += "## Skipped Classes\n\n"
+            for item in skipped:
+                content += f"- `{item.get('class')}`: {item.get('reason')}\n"
+            content += "\n"
 
         if generated_tests:
             content += "## Generated Killer Tests\n\n"
@@ -365,7 +411,7 @@ async def _cmd_killer_async(args: argparse.Namespace) -> int:
 
                 # Write test file to disk
                 if test_path and test_code:
-                    full_path = Path(project_path) / test_path
+                    full_path = _safe_test_target(project_path, test_path)
                     full_path.parent.mkdir(parents=True, exist_ok=True)
                     full_path.write_text(test_code, encoding="utf-8")
                     logger.info(f"Wrote killer test: {test_path}")
@@ -380,11 +426,16 @@ async def _cmd_killer_async(args: argparse.Namespace) -> int:
             if project_data:
                 maven_compile_cmd = project_data.get("maven_compile_cmd")
 
+            from src.lib.bridge import get_plugin_for_session
+            from src.lib.session_tracker import load_project_config
+            plugin = get_plugin_for_session(project_path)
+            fix_budget = load_project_config(project_path)["max_correction_retries"]
             for full_path, test in written_files:
                 class_name = test.get("class", "").split(".")[-1]
                 fixed, _exhausted = await _attempt_compile_fix(
                     project_path, full_path, test.get("test_code", ""),
                     class_name, logger, session_dir, maven_compile_cmd,
+                    plugin=plugin, max_attempts=fix_budget,
                 )
                 if fixed != test.get("test_code", ""):
                     test["test_code"] = fixed
@@ -402,6 +453,7 @@ async def _cmd_killer_async(args: argparse.Namespace) -> int:
                 ],
                 "total_mutants_targeted": result.get("total_mutants_targeted", 0),
                 "total_tests": result.get("total_tests", 0),
+                "skipped": skipped,
             },
         )
 
@@ -425,3 +477,67 @@ async def _cmd_killer_async(args: argparse.Namespace) -> int:
             f"# Killer Tests - FAILED\n\n**Error**: {e}\n",
         )
         return 1
+
+
+def cmd_equivalent(args: argparse.Namespace) -> int:
+    """Declare, list or withdraw equivalent mutants (`.testboost/equivalents.json`)."""
+    from src.lib import equivalents
+    from src.lib.session_tracker import get_current_session
+
+    project_path = args.project_path
+    if getattr(args, "remove", False):
+        removed = equivalents.remove(project_path, args.ids)
+        print(f"Withdrawn: {', '.join(removed) if removed else 'none'}")
+        return 0 if removed else 1
+    if not args.ids:  # --list (default without ids)
+        declared = equivalents.load(project_path)
+        if not declared:
+            print("No declared equivalent mutant.")
+            return 0
+        print("| Id | Location | Mutation | Reason |\n|---|---|---|---|")
+        for e in declared.values():
+            print(f"| `{e['id']}` | `{e['class'].rsplit('.', 1)[-1]}.{e['method']}` l.{e['line']} "
+                  f"| {e['description']} | {e['reason']} |")
+        return 0
+
+    from src.lib.commands.check_cmd import last_check_survivors
+
+    session = get_current_session(project_path)
+    mutation_file = Path(session["session_dir"]) / "mutation.md" if session else None
+    survivors = last_check_survivors(project_path)          # `check` needs no session
+    if mutation_file is not None and mutation_file.exists():
+        survivors += _extract_json_field(mutation_file.read_text(encoding="utf-8"), "surviving_mutants") or []
+    if not survivors:
+        print("Error: run `mutate` or `check` first: only surviving mutants can be declared equivalent.",
+              file=sys.stderr)
+        return 1
+    try:
+        added = equivalents.declare(project_path, survivors, args.ids, args.reason)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    for e in added:
+        print(f"Declared equivalent: `{e['id']}` {e['class'].rsplit('.', 1)[-1]}.{e['method']} "
+              f"l.{e['line']} — {e['description']}")
+    print("Excluded from killer tests and from the effective score of the next `mutate` / `check`.")
+    return 0
+
+
+def cmd_pit_setup(args: argparse.Namespace) -> int:
+    """Declare pitest-maven + pitest-junit5-plugin (pinned) in the root pom."""
+    from src.java.pit import JUNIT5_PLUGIN_VERSION, PIT_VERSION, add_pit_plugin
+
+    if not (Path(args.project_path) / "pom.xml").exists():
+        print("Error: no pom.xml in the project root.", file=sys.stderr)
+        return 1
+    try:
+        done = add_pit_plugin(args.project_path)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    if done == "added":
+        print(f"Added pitest-maven {PIT_VERSION} + pitest-junit5-plugin {JUNIT5_PLUGIN_VERSION} to "
+              f"{Path(args.project_path) / 'pom.xml'} (<build><plugins>). Review and commit it.")
+    else:
+        print("PIT is already declared in the pom: nothing to do.")
+    return 0

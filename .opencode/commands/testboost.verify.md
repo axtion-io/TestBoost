@@ -24,4 +24,4 @@ bash scripts/tb-verify.sh <project_path> "<token_line>"
 
 ## CRITICAL: Failure Protocol
 
-**If the bash command above fails**, report the error to the user and suggest running `python -m testboost verify <path> "<token>"` directly. Do NOT fabricate verification results.
+**If the bash command above fails**, report the error to the user and suggest running `testboost verify <path> "<token>"` directly. Do NOT fabricate verification results.

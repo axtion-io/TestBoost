@@ -36,6 +36,7 @@ async def _cmd_validate_async(args: argparse.Namespace) -> int:
         emit_question,
         finalize_answer,
         get_current_session,
+        load_project_config,
         update_step_file,
     )
 
@@ -65,6 +66,8 @@ async def _cmd_validate_async(args: argparse.Namespace) -> int:
         return abort
 
     fail_on_uncertainty = bool(getattr(args, "fail_on_uncertainty", False))
+    test_timeout = load_project_config(project_path)["test_timeout_seconds"]
+    full_suite = bool(getattr(args, "full", False))
     validate_fixes = (
         answer_payload.get("validate_fixes", {})
         if isinstance(answer_payload, dict) else {}
@@ -97,6 +100,12 @@ async def _cmd_validate_async(args: argparse.Namespace) -> int:
         gen_content = gen_file.read_text(encoding="utf-8")
         generated_files = _extract_json_field(gen_content, "generated") or []
         test_file_paths = [g["path"] for g in generated_files if g.get("path")]
+        # Registered killer tests are validated too (killer → validate → mutate cycle).
+        killer_file = Path(session_dir) / "killer-tests.md"
+        if killer_file.exists():
+            killers = _extract_json_field(killer_file.read_text(encoding="utf-8"), "generated_tests") or []
+            test_file_paths += [k["test_file"] for k in killers
+                                if k.get("test_file") and k["test_file"] not in test_file_paths]
 
         # Apply developer-provided test fixes from the answer payload
         if isinstance(validate_fixes, dict) and validate_fixes:
@@ -104,7 +113,8 @@ async def _cmd_validate_async(args: argparse.Namespace) -> int:
                 cls = g.get("class_name") or Path(g.get("path", "")).stem
                 fix = validate_fixes.get(cls)
                 if isinstance(fix, dict) and "fixed_code" in fix:
-                    target = Path(project_path) / g["path"]
+                    from src.lib.commands.generate_cmd import _safe_test_target
+                    target = _safe_test_target(project_path, g["path"], g.get("source_file"))
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(fix["fixed_code"], encoding="utf-8")
                     logger.info(f"Applied developer-provided validate fix for {cls}")
@@ -117,7 +127,8 @@ async def _cmd_validate_async(args: argparse.Namespace) -> int:
 
         content = "# Validation Results\n\n"
         content += f"- **Compile**: `{' '.join(compile_cmd_tpl)}`\n"
-        content += f"- **Test**: `{' '.join(test_run_cmd_tpl)}`\n\n"
+        content += f"- **Test**: `{' '.join(test_run_cmd_tpl)}`\n"
+        content += f"- **Scope**: {'whole suite' if full_suite else 'generated tests only (`--full` for the whole suite)'}\n\n"
 
         # Step 1: Compile tests
         compile_failed = False
@@ -170,8 +181,6 @@ async def _cmd_validate_async(args: argparse.Namespace) -> int:
 
         # Step 2: Run tests
         has_test_placeholder = any("{test_file}" in part for part in test_run_cmd_tpl)
-        test_timeout = 300  # 5 minutes
-
         if has_test_placeholder:
             # Per-file test execution (Python, Go, etc.)
             all_output = ""
@@ -188,8 +197,14 @@ async def _cmd_validate_async(args: argparse.Namespace) -> int:
             test_output = all_output
             test_returncode = final_returncode
         else:
-            # Whole-project test execution (Java/Maven)
+            # Maven: only the generated test classes by default — the rest of the suite
+            # is not what this step validates, and on a real module it can take far
+            # longer than the timeout. `--full` runs the whole suite (regressions).
             test_run_cmd = test_run_cmd_tpl
+            if test_file_paths and not full_suite:
+                classes = ",".join(sorted({Path(p).stem for p in test_file_paths}))
+                test_run_cmd = [*test_run_cmd_tpl, f"-Dtest={classes}",
+                                "-Dsurefire.failIfNoSpecifiedTests=false"]
             logger.info(f"Running tests: {' '.join(test_run_cmd)}")
             test_result = subprocess.run(
                 test_run_cmd, cwd=project_path, capture_output=True, text=True, timeout=test_timeout,
@@ -273,6 +288,7 @@ async def _cmd_validate_async(args: argparse.Namespace) -> int:
                 "compilation": "passed",
                 "tests": "passed" if test_returncode == 0 else "failed",
                 "return_code": test_returncode,
+                "scope": "full" if full_suite else "generated",
             },
         )
 
@@ -289,11 +305,15 @@ async def _cmd_validate_async(args: argparse.Namespace) -> int:
         logger.info(f"Validation paused — awaiting human input ({wait.question_path})")
         print(f"[TESTBOOST_AWAITING_INPUT:step=validation:question={wait.question_path}]")
         return EXIT_AWAITING_INPUT
-    except subprocess.TimeoutExpired:
-        logger.error(f"Maven timed out after {test_timeout}s")
+    except subprocess.TimeoutExpired as e:
+        # Raised by the compile step (120s) as well as by the test run
+        # (`test_timeout_seconds`): report the command that actually hung.
+        logger.error(f"Timed out after {e.timeout}s: {' '.join(map(str, e.cmd))}")
         update_step_file(
             session_dir, "validation", STATUS_FAILED,
-            "# Validation - FAILED\n\n**Error**: Maven timed out.\n",
+            f"# Validation - FAILED\n\n**Error**: timed out after {e.timeout}s "
+            f"(`{' '.join(map(str, e.cmd))}`). Raise `test_timeout_seconds` in "
+            f"`.testboost/config.yaml` if the suite is legitimately slow.\n",
         )
         return 1
     except Exception as e:

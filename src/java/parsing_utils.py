@@ -73,7 +73,7 @@ def _parse_parameters(params_str: str) -> list[dict[str, str]]:
     result = []
     for param in params:
         # Handle annotations like @Valid, @PathVariable, etc.
-        param = re.sub(r"@\w+(?:\([^)]*\))?\s*", "", param).strip()
+        param = re.sub(r"@\w+(?:\([^)]{0,2000}\))?\s*", "", param).strip()
         # Remove 'final' modifier from parameter type
         param = re.sub(r"\bfinal\s+", "", param).strip()
         parts = param.rsplit(None, 1)
@@ -86,7 +86,7 @@ def _extract_public_signatures(source_code: str) -> str:
     """Extract public method signatures with full parameter types from Java source."""
     pattern = re.compile(
         r"public\s+(?:static\s+)?(?:final\s+)?(?:synchronized\s+)?"
-        r"(\w[\w<>\[\], ]*?)\s+(\w+)\s*\(([^)]*)\)"
+        r"(\w[\w<>\[\], ]*?)\s+(\w+)\s*\(([^)]{0,2000})\)"
         r"(?:\s+throws\s+([\w, ]+))?",
         re.MULTILINE,
     )
@@ -119,7 +119,7 @@ def _analyze_jpa_fields(source_code: str) -> dict[str, Any]:
     id_block_pattern = re.compile(
         r'@Id\s*'
         r'(?:@GeneratedValue\s*(?:\(\s*(?:strategy\s*=\s*)?(?:GenerationType\.)?(\w+)\s*\))?\s*)?'
-        r'(?:@\w+(?:\([^)]*\))?\s*)*'
+        r'(?:@\w+(?:\([^)]{0,2000}\))?\s*)*'
         r'(?:private|protected)?\s*'
         r'(\w+)\s+'
         r'(\w+)\s*;',

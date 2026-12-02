@@ -293,3 +293,14 @@ class TestSecretGitignoredWhenPreSeeded:
         get_or_create_secret(str(tmp_path))
 
         assert ".tb_secret" in (tb_dir / ".gitignore").read_text()
+
+
+class TestMalformedSignatures:
+    """Security audit: hmac.compare_digest raises TypeError on non-str or non-ASCII input;
+    a forged answer must be refused, not crash the resume."""
+
+    @pytest.mark.parametrize("bad", [12345, None, "é" * 64, ["x"]])
+    def test_malformed_signature_is_a_mismatch(self, tmp_path, bad):
+        from src.lib.integrity import sign_question, verify_question
+        signed = sign_question({"question_id": "q1"}, str(tmp_path))
+        assert verify_question({**signed, "signature": bad}, str(tmp_path)) is False

@@ -6,7 +6,7 @@
 #
 #   include:
 #     - project: 'your-group/testboost'        # ← your mirror's path
-#       ref: 'main'
+#       ref: 'v0.3.0'
 #       file: 'templates/gitlab/testboost.yml'
 #
 #   stages: [test]   # ← if you already define stages, ADD test to your list
@@ -24,6 +24,10 @@
 #   ⚠️ Don't mark variables "protected" unless your MR source branches are
 #   protected — protected variables are NOT injected into pipelines on
 #   unprotected branches (the job then sees them empty).
+#   ⚠️ These jobs run `mvn` on the MR's code and on LLM-generated tests WITH
+#   the variables above in scope: anyone who can push a branch can read
+#   them. Use an isolated runner and scoped, capped credentials (see
+#   "Security notes" in docs/gitlab-integration.md).
 #
 # Optional variables (override the YAML defaults below):
 #   TESTBOOST_IMAGE       — job image. The default python:3.11-slim has NO
@@ -33,7 +37,8 @@
 #                           3.11+ and python3-venv (see the Dockerfile in
 #                           docs/gitlab-integration.md "Prerequisites").
 #   TESTBOOST_PACKAGE     — pip requirement for TestBoost. Defaults to the
-#                           GitHub repo at main; if your runners have no
+#                           GitHub repo at main — PIN a tag or commit SHA
+#                           (supply chain: main runs with your secrets); if your runners have no
 #                           GitHub egress, point it at your mirror:
 #                           git+https://<your-gitlab>/your-group/testboost.git@<tag>
 #   TESTBOOST_COMMIT_PATHS — workspace paths committed back to the MR branch
@@ -79,7 +84,7 @@
   variables:
     TESTBOOST_IMAGE: "python:3.11-slim"
     TESTBOOST_PROJECT: "$CI_PROJECT_DIR"
-    TESTBOOST_PACKAGE: "git+https://github.com/axtion-io/TestBoost.git@main"
+    TESTBOOST_PACKAGE: "git+https://github.com/axtion-io/TestBoost.git@v0.3.0"
     TESTBOOST_COMMIT_PATHS: "src/test"
     PIP_DISABLE_PIP_VERSION_CHECK: "1"
     GIT_TERMINAL_PROMPT: "0"
@@ -94,6 +99,8 @@
     - python3 -m venv /tmp/testboost-venv
     - . /tmp/testboost-venv/bin/activate
     - pip install --quiet "$TESTBOOST_PACKAGE"
+    # Always the `testboost` entry point, never `python -m testboost`: `-m` imports from the
+    # working directory first, i.e. a `testboost/` package committed in the MR would run instead.
     # Seed .tb_secret so HMAC is stable across jobs and pipelines
     # (masked CI variable; never write it to logs).
     - mkdir -p .testboost
@@ -170,7 +177,7 @@
       fi
       if [ "$PAUSED" = "yes" ]; then
         echo "TestBoost paused — posting the question to the MR"
-        python -m testboost gitlab post-question "$TESTBOOST_PROJECT" \
+        testboost gitlab post-question "$TESTBOOST_PROJECT" \
           || echo "WARNING: could not post the question to the MR"
       fi
 
@@ -181,9 +188,9 @@ testboost:analyze:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   script:
-    - python -m testboost init "$TESTBOOST_PROJECT" --tech "${TESTBOOST_TECH:-java-spring}" --name "mr-$CI_MERGE_REQUEST_IID" || true
-    - python -m testboost analyze "$TESTBOOST_PROJECT"
-    - python -m testboost gaps "$TESTBOOST_PROJECT"
+    - testboost init "$TESTBOOST_PROJECT" --tech "${TESTBOOST_TECH:-java-spring}" --name "mr-$CI_MERGE_REQUEST_IID" || true
+    - testboost analyze "$TESTBOOST_PROJECT"
+    - testboost gaps "$TESTBOOST_PROJECT"
 
 # Stage 2: generate tests; exit 78 (orange) pauses and posts the question
 testboost:generate:
@@ -193,7 +200,7 @@ testboost:generate:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   script:
-    - python -m testboost generate "$TESTBOOST_PROJECT" --fail-on-uncertainty
+    - testboost generate "$TESTBOOST_PROJECT" --fail-on-uncertainty
 
 # Optional: compile and RUN the generated tests (requires $TESTBOOST_IMAGE
 # with your build toolchain). Enable by setting TESTBOOST_RUN_VALIDATE=true.
@@ -204,7 +211,7 @@ testboost:validate:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $TESTBOOST_RUN_VALIDATE == "true"
   script:
-    - python -m testboost validate "$TESTBOOST_PROJECT" --fail-on-uncertainty
+    - testboost validate "$TESTBOOST_PROJECT" --fail-on-uncertainty
 
 # Resume: triggered by the webhook (branch pipeline with TESTBOOST_RESUME=true
 # and TESTBOOST_MR_IID set). Session state comes from the checkout — it was
@@ -215,11 +222,11 @@ testboost:resume:
   rules:
     - if: $TESTBOOST_RESUME == "true"
   script:
-    - python -m testboost gitlab fetch-answer "$TESTBOOST_PROJECT" --output ./answer.json
-    - python -m testboost resume "$TESTBOOST_PROJECT" --answer-file ./answer.json
+    - testboost gitlab fetch-answer "$TESTBOOST_PROJECT" --output ./answer.json
+    - testboost resume "$TESTBOOST_PROJECT" --answer-file ./answer.json
 
 # NOTE: there is intentionally no scheduled cleanup job. Paused sessions
 # live on MR source branches, which die when the MR merges — a scheduled
 # pipeline runs on the default branch and would never see them. Use
-# `python -m testboost cleanup <project>` locally if you keep long-lived
+# `testboost cleanup <project>` locally if you keep long-lived
 # branches around.

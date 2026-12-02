@@ -67,7 +67,7 @@ async def gitlab_note(
     x_gitlab_token: str | None = Header(default=None),
     x_gitlab_event: str | None = Header(default=None),
 ):
-    if not hmac.compare_digest(x_gitlab_token or "", _expected_token()):
+    if not hmac.compare_digest((x_gitlab_token or "").encode("utf-8"), _expected_token().encode("utf-8")):
         raise HTTPException(status_code=401, detail="bad webhook token")
     if x_gitlab_event != "Note Hook":
         raise HTTPException(status_code=400, detail=f"unsupported event: {x_gitlab_event}")
@@ -120,6 +120,15 @@ async def gitlab_note(
     ref = mr.get("source_branch")
     if not (project_id and mr_iid and ref):
         raise HTTPException(status_code=400, detail="missing project/MR fields")
+
+    # Fork guard: the resume pipeline runs on `ref` IN THIS PROJECT. A MR
+    # opened from a fork whose branch merely shares the name of a member's
+    # paused branch would otherwise resume (and push to) the member's branch
+    # with the fork author's answer. Only same-project, open MRs may resume.
+    if mr.get("source_project_id") != project_id or mr.get("target_project_id") != project_id:
+        return {"ignored": "MR source branch is not in this project (fork MR)"}
+    if mr.get("state") not in (None, "opened"):
+        return {"ignored": f"MR is {mr.get('state')}, not opened"}
 
     try:
         pipe = await _trigger_pipeline(project_id, mr_iid, ref)

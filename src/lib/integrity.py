@@ -12,9 +12,17 @@ calling LLM to verify the token's presence before proceeding.
 Token format printed to stdout:
     [TESTBOOST_INTEGRITY:sha256=<hex_digest>:<step>:<session_id>:<timestamp>]
 
-The LLM cannot forge this because it doesn't know the secret.
+What it does and does not guarantee: it detects an LLM that *makes up* a
+TestBoost result in its answer without having run the command. It is not a
+defence against an agent that deliberately reads the key: the secret is a
+file of the project, readable by any process of the same user (the host
+agent included), and `sign-answer` signs whatever it is given. In CI, the
+code of the merge request can read it too. A token is not bound to the
+command's output and has no expiry. Treat it as a guard against
+hallucinated results, not as authentication.
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -65,6 +73,8 @@ def get_or_create_secret(project_path: str) -> str:
     secret = secrets.token_hex(32)
     tb_dir.mkdir(parents=True, exist_ok=True)
     secret_path.write_text(secret, encoding="utf-8")
+    with contextlib.suppress(OSError):  # e.g. filesystems without POSIX modes
+        secret_path.chmod(0o600)  # anyone who can read it can forge tokens
 
     # Ensure .tb_secret is in .gitignore
     _ensure_gitignored(tb_dir, SECRET_FILE)
@@ -129,7 +139,7 @@ def verify_token(project_path: str, token_line: str) -> bool:
         hashlib.sha256,
     ).hexdigest()
 
-    return hmac.compare_digest(claimed_digest, expected_digest)
+    return _same(claimed_digest, expected_digest)
 
 
 def emit_token(project_path: str, step: str, session_id: str) -> str:
@@ -165,6 +175,12 @@ def _hmac_hex(secret: str, message: str) -> str:
     ).hexdigest()
 
 
+def _same(claimed: object, expected: str) -> bool:
+    """Constant-time comparison that treats any malformed claim (not a string, non-ASCII)
+    as a mismatch — `hmac.compare_digest` raises TypeError on those."""
+    return isinstance(claimed, str) and hmac.compare_digest(claimed.encode("utf-8"), expected.encode("utf-8"))
+
+
 def sign_question(payload: dict[str, Any], project_path: str) -> dict[str, Any]:
     """Sign a question payload.
 
@@ -190,7 +206,7 @@ def verify_question(payload: dict[str, Any], project_path: str) -> bool:
     content = {k: v for k, v in payload.items() if k != "signature"}
     secret = get_or_create_secret(project_path)
     expected = _hmac_hex(secret, _canonical_json(content))
-    return hmac.compare_digest(payload["signature"], expected)
+    return _same(payload["signature"], expected)
 
 
 def sign_answer(
@@ -237,7 +253,7 @@ def verify_answer(
     content = {k: v for k, v in answer.items() if k != "signature"}
     secret = get_or_create_secret(project_path)
     expected = _hmac_hex(secret, _canonical_json(content))
-    if not hmac.compare_digest(answer["signature"], expected):
+    if not _same(answer["signature"], expected):
         raise SignatureError("answer signature does not match its content")
 
     created = question.get("created_at")
@@ -253,16 +269,21 @@ def verify_answer(
         )
 
 
-def _ensure_gitignored(tb_dir: Path, filename: str) -> None:
-    """Make sure the file is in .testboost/.gitignore."""
+def _ensure_gitignored(
+    tb_dir: Path,
+    entry: str,
+    comment: str = "TestBoost installation secret (never commit)",
+) -> None:
+    """Make sure `entry` is a line of .testboost/.gitignore (idempotent).
+
+    Every writer of that file goes through here: the CI seeds the secret
+    BEFORE `init` runs, so an "only if the file is missing" writer would
+    silently lose its entries.
+    """
     gitignore = tb_dir / ".gitignore"
-    if gitignore.exists():
-        content = gitignore.read_text(encoding="utf-8")
-        if filename not in content:
-            with open(gitignore, "a", encoding="utf-8") as f:
-                f.write(f"\n# TestBoost installation secret (never commit)\n{filename}\n")
-    else:
-        gitignore.write_text(
-            f"# TestBoost installation secret (never commit)\n{filename}\n",
-            encoding="utf-8",
-        )
+    content = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
+    if entry in (line.strip() for line in content.splitlines()):
+        return
+    prefix = "\n" if content and not content.endswith("\n\n") else ""
+    with open(gitignore, "a", encoding="utf-8") as f:
+        f.write(f"{prefix}# {comment}\n{entry}\n")

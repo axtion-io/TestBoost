@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
-JACOCO = "org.jacoco:jacoco-maven-plugin:0.8.13"
+JACOCO = "org.jacoco:jacoco-maven-plugin:0.8.16"
 REPORT = Path("target") / "site" / "jacoco" / "jacoco.xml"
 
 

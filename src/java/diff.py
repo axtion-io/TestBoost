@@ -10,6 +10,7 @@ import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 MAIN_JAVA = "src/main/java/"
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
@@ -64,7 +65,7 @@ def _code(line: str) -> str:
     return " ".join(_LINE_COMMENT.sub("", line).split())
 
 
-def find_removed_guards(diff: str, old_source: Callable[[str], list[str]] | None = None) -> list[dict]:
+def find_removed_guards(diff: str, old_source: Callable[[str], list[str]] | None = None) -> list[dict[str, Any]]:
     """Guards of main Java code that the diff removes or changes (old-side line numbers).
 
     Removing a guard is sometimes right (dead code) and sometimes a behaviour change
@@ -74,7 +75,7 @@ def find_removed_guards(diff: str, old_source: Callable[[str], list[str]] | None
     `old_source(path)`: the file's lines at the base, to see the body of an `if` whose
     condition changed while its `return`/`throw` line stayed (not in the diff).
     """
-    found: list[dict] = []
+    found: list[dict[str, Any]] = []
     for chunk in re.split(r"^diff --git ", diff, flags=re.MULTILINE)[1:]:
         source = re.search(r"^--- (?:a/)?(.+)$", chunk, re.MULTILINE)
         target = re.search(r"^\+\+\+ (?:b/)?(.+)$", chunk, re.MULTILINE)
@@ -121,7 +122,7 @@ def find_removed_guards(diff: str, old_source: Callable[[str], list[str]] | None
     return found
 
 
-def removed_guards(project_path: str, base: str) -> list[dict]:
+def removed_guards(project_path: str, base: str) -> list[dict[str, Any]]:
     fork_point = _fork_point(project_path, base)
 
     def old_source(path: str) -> list[str]:

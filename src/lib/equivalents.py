@@ -52,7 +52,7 @@ def _save(project_path: str, declared: dict[str, dict[str, Any]]) -> None:
     path.write_text(json.dumps(entries, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def declare(project_path: str, survivors: list[dict[str, Any]], ids: list[str], reason: str) -> list[dict]:
+def declare(project_path: str, survivors: list[dict[str, Any]], ids: list[str], reason: str) -> list[dict[str, Any]]:
     """Declare surviving mutants equivalent. Raises ValueError on an unknown id or a missing reason."""
     reason = (reason or "").strip()
     if len(reason) < MIN_REASON_LENGTH:
@@ -85,7 +85,7 @@ def remove(project_path: str, ids: list[str]) -> list[str]:
     return removed
 
 
-def split(project_path: str, survivors: list[dict[str, Any]]) -> tuple[list[dict], list[dict]]:
+def split(project_path: str, survivors: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(real survivors, declared equivalents) — each mutant carries its id."""
     declared = load(project_path)
     real, equivalent = [], []

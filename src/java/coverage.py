@@ -28,7 +28,7 @@ def jacoco_command(test_cmd: list[str]) -> list[str]:
             "-Dmaven.test.failure.ignore=true", *test_cmd[i + 1:]]
 
 
-def run_jacoco(project_path: str, test_cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
+def run_jacoco(project_path: str, test_cmd: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
     return subprocess.run(jacoco_command(test_cmd), cwd=project_path, capture_output=True, text=True,
                           timeout=timeout)
 
@@ -62,16 +62,16 @@ def read_reports(project_path: str) -> dict[str, dict[str, Any]]:
         for package in root.iter("package"):
             for source in package.iter("sourcefile"):
                 rel = f"{prefix}src/main/java/{package.get('name')}/{source.get('name')}"
-                missed = [int(ln.get("nr")) for ln in source.iter("line")
+                missed = [int(ln.get("nr", 0)) for ln in source.iter("line")
                           if int(ln.get("mi", 0)) > 0 and int(ln.get("ci", 0)) == 0]
-                partial = [int(ln.get("nr")) for ln in source.iter("line")
+                partial = [int(ln.get("nr", 0)) for ln in source.iter("line")
                            if int(ln.get("mb", 0)) > 0 and int(ln.get("ci", 0)) > 0]
                 counter = next((c for c in source.findall("counter") if c.get("type") == "LINE"), None)
-                m = int(counter.get("missed")) if counter is not None else len(missed)
-                c = int(counter.get("covered")) if counter is not None else 0
+                m = int(counter.get("missed", 0)) if counter is not None else len(missed)
+                c = int(counter.get("covered", 0)) if counter is not None else 0
                 lines = {}
                 for ln in source.iter("line"):
-                    nr, ci = int(ln.get("nr")), int(ln.get("ci", 0))
+                    nr, ci = int(ln.get("nr", 0)), int(ln.get("ci", 0))
                     lines[nr] = "missed" if ci == 0 else "partial" if int(ln.get("mb", 0)) > 0 else "covered"
                 result[rel] = {
                     "line_pct": round(100.0 * c / (m + c), 1) if m + c else 100.0,

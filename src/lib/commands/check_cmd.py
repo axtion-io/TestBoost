@@ -44,7 +44,7 @@ def failing_tests(maven_output: str) -> int:
     return sum(int(f) + int(e) for _run, f, e in _TOTALS.findall(maven_output))
 
 
-def coverage_summary(coverage: dict[str, dict], scope: dict[str, set[int]] | None) -> dict[str, Any]:
+def coverage_summary(coverage: dict[str, dict[str, Any]], scope: dict[str, set[int]] | None) -> dict[str, Any]:
     """Line coverage of the whole report, or of the changed executable lines only.
 
     A partially covered line (missed branch) counts as covered — as in JaCoCo's
@@ -73,7 +73,7 @@ def coverage_summary(coverage: dict[str, dict], scope: dict[str, set[int]] | Non
 
 # --------------------------------------------------------------------------- mutation
 
-def mutation_summary(project_path: str, mutants: list[dict], scope: dict[str, set[int]] | None) -> dict:
+def mutation_summary(project_path: str, mutants: list[dict[str, Any]], scope: dict[str, set[int]] | None) -> dict[str, Any]:
     """Score of the mutants in scope, declared equivalents excluded (effective score)."""
     from src.java.diff import source_key
     from src.lib import equivalents
@@ -147,7 +147,7 @@ def render_report(data: dict[str, Any]) -> str:
         survived = [m for m in mut["survivors"] if m["status"] != "NO_COVERAGE"]
         not_run = len(mut["survivors"]) - len(survived)
         if survived:
-            grouped: dict[str, list[dict]] = {}
+            grouped: dict[str, list[dict[str, Any]]] = {}
             for m in survived:                     # identical mutants of one line share an id
                 grouped.setdefault(m["id"], []).append(m)
             shown = list(grouped.values())[:30]
@@ -196,7 +196,7 @@ async def _cmd_check_async(args: argparse.Namespace) -> int:
 
     base = getattr(args, "base", None)
     scope = None
-    guards: list[dict] = []
+    guards: list[dict[str, Any]] = []
     if base:
         try:
             scope = changed_lines(project_path, base)
@@ -247,7 +247,7 @@ async def _cmd_check_async(args: argparse.Namespace) -> int:
         "coverage": coverage_summary(coverage, scope),
     }
     if base:              # never blocking: for the reviewer (see render_report)
-        data["removed_guards"] = [g for g in guards if g["path"] in scope]
+        data["removed_guards"] = [g for g in guards if g["path"] in (scope or {})]
 
     if with_mutation:
         targets = sorted({c for p in scope for c in (class_name(p), class_name(p) + "$*")}) if scope else None
@@ -291,10 +291,11 @@ def class_scope(project_path: str, classes: list[str]) -> dict[str, set[int]]:
     return scope
 
 
-def last_check_survivors(project_path: str) -> list[dict]:
+def last_check_survivors(project_path: str) -> list[dict[str, Any]]:
     """Survivors of the last `check` run (so `equivalent` can declare them)."""
     path = Path(project_path) / CHECK_DIR / "check.json"
     if not path.exists():
         return []
     data = json.loads(path.read_text(encoding="utf-8"))
-    return (data.get("mutation") or {}).get("survivors", [])
+    survivors: list[dict[str, Any]] = (data.get("mutation") or {}).get("survivors", [])
+    return survivors

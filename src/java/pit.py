@@ -51,8 +51,9 @@ def _parents(pom: Path) -> list[Path]:
             local_root = _parse(local)
             if local_root is not None and pom_text(local_root, "artifactId") == gav[1]:
                 candidate = local
-        if candidate is None and all(gav):
-            m2 = _m2_repository().joinpath(*gav[0].split("."), gav[1], gav[2], f"{gav[1]}-{gav[2]}.pom")
+        group, artifact, version = gav
+        if candidate is None and group and artifact and version:
+            m2 = _m2_repository().joinpath(*group.split("."), artifact, version, f"{artifact}-{version}.pom")
             candidate = m2 if m2.exists() else None
         if candidate is None:
             found.append(UNRESOLVED)
@@ -202,7 +203,7 @@ def _parse_text(text: str) -> ET.Element | None:
 
 def _line_indent(text: str, pos: int) -> str:
     line_start = text.rfind("\n", 0, pos) + 1
-    return re.match(r"[ \t]*", text[line_start:pos]).group(0)
+    return text[line_start:pos][: len(text[line_start:pos]) - len(text[line_start:pos].lstrip(" \t"))]
 
 
 def _depth_spans(text: str, tag: str) -> list[tuple[int, int, int]]:

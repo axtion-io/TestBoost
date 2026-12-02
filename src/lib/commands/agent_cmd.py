@@ -32,7 +32,7 @@ from src.lib.prompt_utils import count_tests
 
 AGENT_DIR = "agent"
 
-def _session_or_exit(project_path: str):
+def _session_or_exit(project_path: str) -> dict[str, Any] | None:
     from src.lib.session_tracker import get_current_session
 
     session = get_current_session(project_path)
@@ -41,7 +41,7 @@ def _session_or_exit(project_path: str):
     return session
 
 
-def killer_brief(class_name: str, source: str, test_path: str, mutants: list[dict]) -> str:
+def killer_brief(class_name: str, source: str, test_path: str, mutants: list[dict[str, Any]]) -> str:
     """Short brief for the surviving mutants of one class (agent mode): the agent reads the source."""
     rows = "\n".join(f"| `{m['id']}` | `{m['method']}` | {m['line']} | {m['description']} |" for m in mutants)
     return (
@@ -59,8 +59,8 @@ def killer_brief(class_name: str, source: str, test_path: str, mutants: list[dic
     )
 
 
-def _compile_errors(project_path: str, plugin, maven_compile_cmd: str | None,
-                    test_paths: list[str], session_dir: str, logger) -> dict[str, str]:
+def _compile_errors(project_path: str, plugin: Any, maven_compile_cmd: str | None,
+                    test_paths: list[str], session_dir: str, logger: Any) -> dict[str, str]:
     """Compile the written tests once; return {test_path: errors} for those that fail.
 
     Java/Maven compiles the whole project in one `test-compile` and errors are
@@ -75,7 +75,7 @@ def _compile_errors(project_path: str, plugin, maven_compile_cmd: str | None,
         logger.warn(f"Invalid maven_compile_cmd, using default: {e}")
         template = plugin.validation_command(Path(project_path), {})
 
-    def run(cmd: list[str]) -> subprocess.CompletedProcess | None:
+    def run(cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
         try:
             return subprocess.run(cmd, cwd=project_path, capture_output=True, text=True, timeout=300)
         except (subprocess.TimeoutExpired, FileNotFoundError) as e:
@@ -219,7 +219,7 @@ def _context_killer(args: argparse.Namespace) -> int:
     survivors, _declared = equivalents.split(project_path, survivors)
 
     project_dir = Path(project_path)
-    by_class: dict[str, list[dict]] = {}
+    by_class: dict[str, list[dict[str, Any]]] = {}
     for mutant in survivors[: getattr(args, "max_tests", 10)]:
         by_class.setdefault(mutant.get("class", ""), []).append(mutant)
 
@@ -256,20 +256,22 @@ def _context_killer(args: argparse.Namespace) -> int:
 # generate --agent / killer --agent
 # ---------------------------------------------------------------------------
 
-def _load_manifest(session_dir: str, *parts: str) -> list[dict] | None:
+def _load_manifest(session_dir: str, *parts: str) -> list[dict[str, Any]] | None:
     path = Path(session_dir, AGENT_DIR, *parts, "manifest.json")
     if not path.exists():
         return None
-    return json.loads(path.read_text(encoding="utf-8"))
+    manifest: list[dict[str, Any]] = json.loads(path.read_text(encoding="utf-8"))
+    return manifest
 
 
-def _register(project_path: str, session_dir: str, logger, entries: list[dict],
-              label: str) -> tuple[list[dict], list[dict], dict[str, str]]:
+def _register(project_path: str, session_dir: str, logger: Any, entries: list[dict[str, Any]],
+              label: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
     """Split manifest entries into written/missing and compile the written ones."""
     from src.lib.bridge import get_plugin_for_session
     from src.lib.commands.generate_cmd import _safe_test_target
 
-    written, missing = [], []
+    written: list[dict[str, Any]] = []
+    missing: list[dict[str, Any]] = []
     for entry in entries:
         full = _safe_test_target(project_path, entry["test_path"], entry.get("source_file"))
         (written if full.exists() else missing).append(entry)
@@ -282,7 +284,7 @@ def _register(project_path: str, session_dir: str, logger, entries: list[dict],
     return written, missing, errors
 
 
-def _report(written: list[dict], missing: list[dict], errors: dict[str, str],
+def _report(written: list[dict[str, Any]], missing: list[dict[str, Any]], errors: dict[str, str],
             project_path: str, title: str) -> str:
     content = f"# {title}\n\n**Mode**: agent (tests written by the host agent, no TestBoost LLM call)\n\n"
     content += "| # | Test file | Status | Test count |\n|---|---|---|---|\n"

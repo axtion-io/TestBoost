@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -38,7 +39,7 @@ def _client(client: httpx.Client | None) -> tuple[httpx.Client, bool]:
 
 
 def post_gitlab(project_path: str, report_file: str | None = None,
-                client: httpx.Client | None = None) -> dict:
+                client: httpx.Client | None = None) -> dict[str, Any]:
     env = _require_env()
     body = report_body(project_path, report_file)
     headers = {"PRIVATE-TOKEN": env["token"]}
@@ -72,7 +73,7 @@ def _github_env() -> dict[str, str]:
     missing = [name for name, value in (("GITHUB_TOKEN", token), ("GITHUB_REPOSITORY", repo),
                                         ("a pull request number (pull_request event or TESTBOOST_PR_NUMBER)",
                                          number)) if not value]
-    if missing:
+    if missing or not token or not repo or not number:
         raise GitLabConfigError(f"missing required env: {', '.join(missing)}")
     return {"token": token, "repo": repo, "number": number,
             "api": os.environ.get("GITHUB_API_URL", "https://api.github.com"),
@@ -80,7 +81,7 @@ def _github_env() -> dict[str, str]:
 
 
 def post_github(project_path: str, report_file: str | None = None,
-                client: httpx.Client | None = None) -> dict:
+                client: httpx.Client | None = None) -> dict[str, Any]:
     env = _github_env()
     body = report_body(project_path, report_file)
     if len(body) > GITHUB_MAX_BODY:

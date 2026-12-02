@@ -78,13 +78,22 @@ async def run_mutation_testing(
     if mutators:
         cmd.append(f"-Dmutators={','.join(mutators)}")
 
+    from src.lib.session_tracker import load_project_config
+
+    limit = load_project_config(project_path)["mutation_timeout_seconds"]
     started = time.time()
     try:
         process = await asyncio.create_subprocess_exec(
             *cmd, cwd=project_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
 
-        stdout, stderr = await process.communicate()
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=limit)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            return json.dumps({"success": False, "error": f"PIT timed out after {limit}s "
+                               "(`mutation_timeout_seconds` in .testboost/config.yaml)"})
         output = stdout.decode("utf-8", errors="replace")
 
         if process.returncode != 0:

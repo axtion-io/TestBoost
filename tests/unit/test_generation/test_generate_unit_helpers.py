@@ -223,3 +223,13 @@ class TestCountTests:
         assert count_tests(java) == 4
         assert count_tests("def test_a():\n    pass\n\nasync def test_b():\n    pass\ndef helper_test_c(): pass\n") == 2
         assert count_tests("class Empty {}") == 0
+
+
+def test_class_analysis_is_not_quadratic_on_hostile_source():
+    """Security audit: `Foo(` repeated without a closing paren made the constructor regex
+    quadratic (~70 s at 320 KB). An analysed project is untrusted input."""
+    import time
+    src = "public class Foo {\n" + "Foo(" * 80_000 + "\n}"
+    started = time.perf_counter()
+    _analyze_class(src)
+    assert time.perf_counter() - started < 5

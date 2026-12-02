@@ -122,6 +122,17 @@ def find_removed_guards(diff: str, old_source: Callable[[str], list[str]] | None
     return found
 
 
+def equivalent_ids_at(project_path: str, base: str) -> list[str]:
+    """Ids of the equivalent mutants already declared at the merge base (a change can
+    declare more: `check` shows those for review)."""
+    import json
+    try:
+        text = _git(project_path, "show", f"{_fork_point(project_path, base)}:./.testboost/equivalents.json")
+        return [e["id"] for e in json.loads(text)]
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
 def removed_guards(project_path: str, base: str) -> list[dict[str, Any]]:
     fork_point = _fork_point(project_path, base)
 

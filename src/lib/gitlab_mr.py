@@ -31,6 +31,17 @@ QUESTION_MARKER_TEMPLATE = "<!-- testboost:question_id={qid} -->"
 ANSWER_JSON_BLOCK = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.DOTALL)
 
 
+_QUICK_ACTION = re.compile(r"^(\s*)/", re.MULTILINE)
+
+
+def neutralize_quick_actions(body: str) -> str:
+    """GitLab runs quick actions (`/approve`, `/merge`…) found at the start of a line of a
+    note — as the bot. Text TestBoost posts can carry content from the merge request
+    (question previews, PIT descriptions, file names): a zero-width space before a
+    line-leading `/` keeps it visible and inert."""
+    return _QUICK_ACTION.sub("\\1\u200b/", body)
+
+
 class GitLabConfigError(RuntimeError):
     """Missing/invalid environment for the GitLab API calls."""
 
@@ -85,9 +96,12 @@ def post_question(project_path: str, client: httpx.Client | None = None) -> dict
     """
     env = _require_env()
     _qpath, question = _pending_question(project_path)
+    from src.lib.integrity import verify_question
+    if not verify_question(question, project_path):        # not produced by this TestBoost run
+        raise GitLabConfigError("question.json is not signed by TestBoost: not posted")
     qid = question["question_id"]
     preview = question.get("markdown_preview") or json.dumps(question, indent=2)
-    body = f"{preview}\n\n{QUESTION_MARKER_TEMPLATE.format(qid=qid)}"
+    body = f"{neutralize_quick_actions(preview)}\n\n{QUESTION_MARKER_TEMPLATE.format(qid=qid)}"
 
     url = (
         f"{env['api']}/projects/{env['project_id']}"

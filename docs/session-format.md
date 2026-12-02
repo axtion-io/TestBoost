@@ -161,6 +161,7 @@ Project-level configuration created during `init`:
 ```yaml
 max_correction_retries: 3
 test_timeout_seconds: 300
+mutation_timeout_seconds: 3600
 ```
 
 See [Configuration](./configuration.md) for all available settings.

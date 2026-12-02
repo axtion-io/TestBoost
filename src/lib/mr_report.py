@@ -21,7 +21,7 @@ from typing import Any
 import httpx
 
 from src.lib.commands.check_cmd import CHECK_DIR, REPORT_MARKER
-from src.lib.gitlab_mr import GitLabConfigError, _require_env
+from src.lib.gitlab_mr import GitLabConfigError, _require_env, neutralize_quick_actions
 
 GITHUB_MAX_BODY = 65_000          # GitHub refuses comments above 65 536 characters
 
@@ -41,7 +41,7 @@ def _client(client: httpx.Client | None) -> tuple[httpx.Client, bool]:
 def post_gitlab(project_path: str, report_file: str | None = None,
                 client: httpx.Client | None = None) -> dict[str, Any]:
     env = _require_env()
-    body = report_body(project_path, report_file)
+    body = neutralize_quick_actions(report_body(project_path, report_file))
     headers = {"PRIVATE-TOKEN": env["token"]}
     notes_url = f"{env['api']}/projects/{env['project_id']}/merge_requests/{env['mr_iid']}/notes"
     http, own = _client(client)

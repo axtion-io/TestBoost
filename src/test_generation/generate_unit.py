@@ -815,7 +815,7 @@ def _analyze_class(source_code: str) -> dict[str, Any]:
         return info
     kind, info["class_name"] = decl.group(1), decl.group(2)
 
-    class_annotations = re.findall(r"@(\w+)(?:\([^)]*\))?", code[:decl.start()])
+    class_annotations = re.findall(r"@(\w+)(?:\([^)]{0,2000}\))?", code[:decl.start()])
     annotations.extend(a for a in class_annotations if a in (
         'Controller', 'RestController', 'Service', 'Repository', 'Component',
         'RequestMapping', 'Timed', 'Transactional', 'Configuration', 'Bean',
@@ -834,7 +834,7 @@ def _analyze_class(source_code: str) -> dict[str, Any]:
     class_name = info["class_name"]
     if class_name:
         constructor_pattern = re.compile(
-            rf"(?:public\s+)?{re.escape(class_name)}\s*\(([^)]*)\)",
+            rf"(?:public\s+)?{re.escape(class_name)}\s*\(([^)]{{0,2000}})\)",
             re.MULTILINE | re.DOTALL
         )
         for match in constructor_pattern.finditer(source_code):

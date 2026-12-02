@@ -67,7 +67,7 @@ async def gitlab_note(
     x_gitlab_token: str | None = Header(default=None),
     x_gitlab_event: str | None = Header(default=None),
 ):
-    if not hmac.compare_digest(x_gitlab_token or "", _expected_token()):
+    if not hmac.compare_digest((x_gitlab_token or "").encode("utf-8"), _expected_token().encode("utf-8")):
         raise HTTPException(status_code=401, detail="bad webhook token")
     if x_gitlab_event != "Note Hook":
         raise HTTPException(status_code=400, detail=f"unsupported event: {x_gitlab_event}")

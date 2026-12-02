@@ -17,22 +17,25 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0          # the merge base with the target branch is needed
-      - uses: actions/setup-java@v4
+          persist-credentials: false   # the PR's build runs next: no token left in .git/config
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: '21'
           cache: maven
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
       - name: Install TestBoost
         run: pip install "git+https://github.com/axtion-io/TestBoost.git@main"   # pin a tag in production
       - name: Check the changed lines
         id: check
-        run: testboost check . --base "origin/${{ github.base_ref }}" --min-coverage 80 --min-mutation 80
+        env:
+          BASE_REF: ${{ github.base_ref }}     # never ${{ }} inside run: (script injection)
+        run: testboost check . --base "origin/$BASE_REF" --min-coverage 80 --min-mutation 80
       - name: Post the report
         if: always() && hashFiles('.testboost/check/report.md') != ''
         env:

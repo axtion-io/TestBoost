@@ -41,16 +41,21 @@ def _timeout() -> float:
 
 
 async def run_cli(*args: str) -> tuple[int, str]:
-    """`python -m testboost <args>` → (exit code, stdout+stderr without metrics lines).
+    """`python -P -m testboost <args>` → (exit code, stdout+stderr without metrics lines).
 
     Logs go to the user cache, not to the server's working directory (which, for
     an MCP server, is wherever the host started it).
     """
     env = {**os.environ}
     env.setdefault("TESTBOOST_LOG_DIR", str(Path.home() / ".cache" / "testboost" / "logs"))
+    # -P: the working directory is NOT put on sys.path — the host starts this server in
+    # the project being analysed, whose own `testboost/` or `src/` package would
+    # otherwise be imported and run instead of TestBoost. Neutral cwd for the same reason.
+    neutral = Path.home() / ".cache" / "testboost"
+    neutral.mkdir(parents=True, exist_ok=True)
     proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "testboost", *args,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=env,
+        sys.executable, "-P", "-m", "testboost", *args,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=env, cwd=str(neutral),
     )
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=_timeout())

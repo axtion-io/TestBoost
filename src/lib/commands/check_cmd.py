@@ -89,10 +89,16 @@ def mutation_summary(project_path: str, mutants: list[dict[str, Any]], scope: di
         "score": round(100.0 * detected / total, 1) if total else None,
         "total": len(mutants), "detected": detected, "equivalent": len(equivalent),
         "survivors": sorted(real, key=lambda m: (m.get("source_file", ""), m["line"])),
+        "equivalents": equivalent,
     }
 
 
 # --------------------------------------------------------------------------- report
+
+def _cell(value: Any) -> str:
+    """A table cell from data the change controls (PIT text, paths): one line, no `|`."""
+    return " ".join(str(value).split()).replace("|", "\\|")
+
 
 def _fmt(pct: float | None) -> str:
     return "n/a" if pct is None else f"{pct}%"
@@ -132,15 +138,24 @@ def render_report(data: dict[str, Any]) -> str:
                "truly unreachable.", "",
                "| File | Line (base) | Removed or changed |", "|---|---|---|"]
         for g in guards:
-            code = g["code"].replace("|", "\\|")
-            md.append(f"| `{g['path']}` | {g['line']} | `{code}` |")
+            md.append(f"| `{_cell(g['path'])}` | {g['line']} | `{_cell(g['code'])}` |")
+        md.append("")
+
+    new_equivalents = data.get("new_equivalents") or []
+    if new_equivalents:
+        md += ["### Equivalent mutants declared by this change — review them", "",
+               "They leave the score: a reviewer should agree that no test can observe them.", "",
+               "| Id | Location | Mutation | Reason |", "|---|---|---|---|"]
+        for e in new_equivalents:
+            md.append(f"| `{_cell(e['id'])}` | `{_cell(e.get('source_file') or e['class'])}:{e['line']}` "
+                      f"| {_cell(e['description'])} | {_cell(e['reason'])} |")
         md.append("")
 
     uncovered = {p: f for p, f in cov["files"].items() if f["uncovered"]}
     if uncovered:
         md += ["### Uncovered lines", "", "| File | Lines |", "|---|---|"]
         for path, f in sorted(uncovered.items()):
-            md.append(f"| `{path}` | {_ranges(f['uncovered'])} |")
+            md.append(f"| `{_cell(path)}` | {_ranges(f['uncovered'])} |")
         md.append("")
 
     if mut and mut["survivors"]:
@@ -158,8 +173,8 @@ def render_report(data: dict[str, Any]) -> str:
                    "| Id | Location | Mutation |", "|---|---|---|"]
             for group in shown:
                 m, n = group[0], len(group)
-                md.append(f"| `{m['id']}` | `{m.get('source_file') or m['class']}:{m['line']}` "
-                          f"({m['method']}) | {m['description']}{f' (×{n})' if n > 1 else ''} |")
+                md.append(f"| `{_cell(m['id'])}` | `{_cell(m.get('source_file') or m['class'])}:{m['line']}` "
+                          f"({_cell(m['method'])}) | {_cell(m['description'])}{f' (×{n})' if n > 1 else ''} |")
             if len(grouped) > len(shown):
                 md.append(f"| … | {len(grouped) - len(shown)} more in `.testboost/check/check.json` | |")
             md += ["", "```bash", f"testboost equivalent . {shown[0][0]['id']} --reason \"why no test can observe it\"",
@@ -180,7 +195,7 @@ def _ranges(lines: list[int]) -> str:
 
 async def _cmd_check_async(args: argparse.Namespace) -> int:
     from src.java.coverage import read_reports, run_jacoco
-    from src.java.diff import changed_lines, class_name, removed_guards
+    from src.java.diff import changed_lines, class_name, equivalent_ids_at, removed_guards
     from src.java.pit import setup_problem
     from src.lib import equivalents
     from src.lib.bridge import get_plugin_for_session, run_mutation_testing
@@ -262,6 +277,14 @@ async def _cmd_check_async(args: argparse.Namespace) -> int:
         mutation = mutation_summary(project_path, pit.get("mutants", []), scope)
         mutation["survivors"] = equivalents.with_ids(mutation["survivors"])
         data["mutation"] = mutation
+
+    if base and with_mutation:     # declarations the change itself adds: counted, but shown for review
+        known = set(equivalent_ids_at(project_path, base))
+        data["new_equivalents"] = [{k: e.get(k) for k in ("id", "source_file", "class", "line", "description",
+                                                          "reason")}
+                                   for e in data["mutation"].pop("equivalents") if e["id"] not in known]
+    elif with_mutation:
+        data["mutation"].pop("equivalents")
 
     cov_ok = _verdict(data["coverage"]["pct"], args.min_coverage)[0]
     mut_ok = _verdict(data["mutation"]["score"], args.min_mutation)[0] if with_mutation else True

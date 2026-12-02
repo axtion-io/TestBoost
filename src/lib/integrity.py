@@ -12,7 +12,14 @@ calling LLM to verify the token's presence before proceeding.
 Token format printed to stdout:
     [TESTBOOST_INTEGRITY:sha256=<hex_digest>:<step>:<session_id>:<timestamp>]
 
-The LLM cannot forge this because it doesn't know the secret.
+What it does and does not guarantee: it detects an LLM that *makes up* a
+TestBoost result in its answer without having run the command. It is not a
+defence against an agent that deliberately reads the key: the secret is a
+file of the project, readable by any process of the same user (the host
+agent included), and `sign-answer` signs whatever it is given. In CI, the
+code of the merge request can read it too. A token is not bound to the
+command's output and has no expiry. Treat it as a guard against
+hallucinated results, not as authentication.
 """
 
 import contextlib
@@ -132,7 +139,7 @@ def verify_token(project_path: str, token_line: str) -> bool:
         hashlib.sha256,
     ).hexdigest()
 
-    return hmac.compare_digest(claimed_digest, expected_digest)
+    return _same(claimed_digest, expected_digest)
 
 
 def emit_token(project_path: str, step: str, session_id: str) -> str:
@@ -168,6 +175,12 @@ def _hmac_hex(secret: str, message: str) -> str:
     ).hexdigest()
 
 
+def _same(claimed: object, expected: str) -> bool:
+    """Constant-time comparison that treats any malformed claim (not a string, non-ASCII)
+    as a mismatch — `hmac.compare_digest` raises TypeError on those."""
+    return isinstance(claimed, str) and hmac.compare_digest(claimed.encode("utf-8"), expected.encode("utf-8"))
+
+
 def sign_question(payload: dict[str, Any], project_path: str) -> dict[str, Any]:
     """Sign a question payload.
 
@@ -193,7 +206,7 @@ def verify_question(payload: dict[str, Any], project_path: str) -> bool:
     content = {k: v for k, v in payload.items() if k != "signature"}
     secret = get_or_create_secret(project_path)
     expected = _hmac_hex(secret, _canonical_json(content))
-    return hmac.compare_digest(payload["signature"], expected)
+    return _same(payload["signature"], expected)
 
 
 def sign_answer(
@@ -240,7 +253,7 @@ def verify_answer(
     content = {k: v for k, v in answer.items() if k != "signature"}
     secret = get_or_create_secret(project_path)
     expected = _hmac_hex(secret, _canonical_json(content))
-    if not hmac.compare_digest(answer["signature"], expected):
+    if not _same(answer["signature"], expected):
         raise SignatureError("answer signature does not match its content")
 
     created = question.get("created_at")

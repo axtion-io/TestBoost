@@ -134,7 +134,14 @@ See [Session Format](./session-format.md) for details.
    [TESTBOOST_INTEGRITY:sha256=<hex_digest>:<step>:<session_id>:<timestamp>]
    ```
 3. The slash-command markdown files instruct the LLM to verify the token's presence before proceeding to the next step.
-4. The LLM cannot forge the token because it does not have access to the `.tb_secret` file.
+4. An LLM that only *imagines* a TestBoost result cannot produce a valid token: it would have to
+   read `.tb_secret` and compute the HMAC on purpose.
+
+**Limits:** the secret is a project file readable by every process of the same user — the host
+agent included — and by the merge request's own code in CI; `sign-answer` signs any answer; a token
+is not bound to the command's output and does not expire. It catches hallucinated results, it is
+not authentication against a deliberately malicious agent or MR. The GitLab flow's authentication
+is the webhook token and the MR-author checks, not this HMAC.
 
 **Verification:** `verify_token()` re-computes the HMAC from the payload and compares it to the claimed digest using `hmac.compare_digest` (constant-time comparison).
 

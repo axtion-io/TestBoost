@@ -84,7 +84,7 @@ def _extract_field_details(source_code: str) -> list[dict[str, Any]]:
     pending_annotations: list[str] = []
     for line in lines:
         stripped = line.strip()
-        ann_match = re.match(r"@(\w+)(?:\([^)]*\))?", stripped)
+        ann_match = re.match(r"@(\w+)(?:\([^)]{0,2000}\))?", stripped)
         if ann_match and not stripped.startswith("//"):
             pending_annotations.append(ann_match.group(1))
             continue
@@ -159,7 +159,7 @@ def analyze_java_class(source_code: str, relative_path: str = "") -> dict[str, A
         entry["imports"].append(m.group(1))
 
     # Record check
-    record_m = re.search(r"(?:public\s+)?record\s+(\w+)\s*\(([^)]*)\)", source_code)
+    record_m = re.search(r"(?:public\s+)?record\s+(\w+)\s*\(([^)]{0,2000})\)", source_code)
     if record_m:
         entry["class_name"] = record_m.group(1)
         entry["is_record"] = True
@@ -183,7 +183,7 @@ def analyze_java_class(source_code: str, relative_path: str = "") -> dict[str, A
     class_decl_m = re.search(r'(?:public\s+)?(?:abstract\s+)?class\s+\w+', source_code)
     if class_decl_m:
         before = source_code[:class_decl_m.start()]
-        found = re.findall(r'@(\w+)(?:\([^)]*\))?', before)
+        found = re.findall(r'@(\w+)(?:\([^)]{0,2000}\))?', before)
         keep = {
             'Controller', 'RestController', 'Service', 'Repository', 'Component',
             'RequestMapping', 'Timed', 'Transactional', 'Configuration', 'Bean',
@@ -223,7 +223,7 @@ def analyze_java_class(source_code: str, relative_path: str = "") -> dict[str, A
     # Constructor injection
     if class_name:
         ctor_pattern = re.compile(
-            rf"(?:public\s+)?{re.escape(class_name)}\s*\(([^)]*)\)",
+            rf"(?:public\s+)?{re.escape(class_name)}\s*\(([^)]{{0,2000}})\)",
             re.MULTILINE | re.DOTALL,
         )
         for m in ctor_pattern.finditer(source_code):

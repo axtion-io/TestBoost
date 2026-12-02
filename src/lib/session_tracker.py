@@ -57,6 +57,7 @@ def get_sessions_dir(project_path: str) -> Path:
 DEFAULT_PROJECT_CONFIG: dict[str, int] = {
     "max_correction_retries": 3,
     "test_timeout_seconds": 300,
+    "mutation_timeout_seconds": 3600,     # a whole PIT run (a hostile or broken build must not hang CI)
 }
 
 
@@ -104,12 +105,14 @@ def init_project(project_path: str) -> dict[str, Any]:
     config_path = tb_dir / "config.yaml"
     if not config_path.exists():
         config_path.write_text(
-            "# TestBoost configuration (read by generate / validate / killer)\n"
+            "# TestBoost configuration (read by generate / validate / killer / mutate / check)\n"
             "\n"
             "# LLM compile-fix budget: number of compile checks per generated test\n"
             f"max_correction_retries: {DEFAULT_PROJECT_CONFIG['max_correction_retries']}\n"
             "# Timeout of one test run (`mvn test`, pytest) in seconds\n"
-            f"test_timeout_seconds: {DEFAULT_PROJECT_CONFIG['test_timeout_seconds']}\n",
+            f"test_timeout_seconds: {DEFAULT_PROJECT_CONFIG['test_timeout_seconds']}\n"
+            "# Timeout of a whole PIT run (mutate, check) in seconds\n"
+            f"mutation_timeout_seconds: {DEFAULT_PROJECT_CONFIG['mutation_timeout_seconds']}\n",
             encoding="utf-8",
         )
 

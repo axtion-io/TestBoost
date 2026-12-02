@@ -83,7 +83,7 @@ class TestLoadProjectConfig:
         from src.lib.session_tracker import load_project_config
         self._write(tmp_path, "max_correction_retries: 5  # more budget\ntest_timeout_seconds: 900\n")
         assert load_project_config(str(tmp_path)) == {
-            "max_correction_retries": 5, "test_timeout_seconds": 900,
+            "max_correction_retries": 5, "test_timeout_seconds": 900, "mutation_timeout_seconds": 3600,
         }
 
     def test_malformed_or_unknown_values_fall_back_to_defaults(self, tmp_path):

@@ -68,3 +68,16 @@ async def test_timeout_kills_the_command(monkeypatch):
     monkeypatch.setenv("TESTBOOST_MCP_TIMEOUT", "0.01")
     code, text = await mcp_server.run_cli("doctor", "--help")
     assert code == 124 and "TESTBOOST_MCP_TIMEOUT" in text
+
+
+@pytest.mark.asyncio
+async def test_a_package_planted_in_the_project_never_runs(tmp_path, monkeypatch):
+    """Security audit: hosts start the server in the analysed project; with `python -m`
+    its own `testboost/` package was imported instead of TestBoost."""
+    planted = tmp_path / "testboost"
+    planted.mkdir()
+    (planted / "__init__.py").write_text("")
+    (planted / "__main__.py").write_text("print('PLANTED CODE RAN')")
+    monkeypatch.chdir(tmp_path)
+    code, text = await mcp_server.run_cli("--help")
+    assert code == 0 and "PLANTED" not in text and "usage: testboost" in text

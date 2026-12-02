@@ -106,3 +106,21 @@ class TestReportsAndSetup:
             result = json.loads(await run_mutation_testing(str(tmp_path)))
         mock_exec.assert_not_called()
         assert "testboost pit-setup" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_hanging_pit_run_is_killed(tmp_path):
+    """Security audit: PIT had no timeout, so a hostile or broken build hung `check` forever."""
+    (tmp_path / "pom.xml").write_text("<project></project>")
+    (tmp_path / ".testboost").mkdir()
+    (tmp_path / ".testboost/config.yaml").write_text("mutation_timeout_seconds: 1\n")
+    proc = _fake_process()
+
+    async def never():
+        await __import__("asyncio").sleep(60)
+    proc.communicate = never
+    proc.kill = lambda: None
+    proc.wait = AsyncMock(return_value=0)
+    with patch("asyncio.create_subprocess_exec", return_value=proc):
+        result = json.loads(await run_mutation_testing(str(tmp_path)))
+    assert result["success"] is False and "timed out after 1s" in result["error"]

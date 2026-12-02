@@ -236,3 +236,36 @@ def test_report_lists_removed_guards_without_changing_the_verdict():
     assert md.startswith("## TestBoost check — PASSED")
     assert "### Guards removed or changed — review them" in md
     assert f"| `{B}` | 37 | `if (a \\|\\| b) {{ return x;` |" in md
+
+
+class TestEquivalentsDeclaredByTheChange:
+    """Security audit: a change could commit equivalents for all its survivors and pass.
+    They still count (declaring in the MR must work) but each one is shown for review."""
+
+    def test_only_the_declarations_absent_at_the_base(self, tmp_path):
+        from src.java.diff import equivalent_ids_at
+
+        def git(*a):
+            subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                           check=True, capture_output=True)
+        (tmp_path / ".testboost").mkdir()
+        (tmp_path / ".testboost/equivalents.json").write_text('[{"id": "aaaaaaaaaa"}]')
+        git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "base")   # noqa: E702
+        (tmp_path / ".testboost/equivalents.json").write_text('[{"id": "aaaaaaaaaa"}, {"id": "bbbbbbbbbb"}]')
+        assert equivalent_ids_at(str(tmp_path), "main") == ["aaaaaaaaaa"]
+
+    def test_no_file_at_the_base(self, tmp_path):
+        from src.java.diff import equivalent_ids_at
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", "commit",
+                        "-q", "--allow-empty", "-m", "base"], check=True)
+        assert equivalent_ids_at(str(tmp_path), "HEAD") == []
+
+    def test_report_lists_them_with_their_reason(self):
+        data = {"base": "main", "min_coverage": 80, "min_mutation": 80, "passed": True,
+                "coverage": coverage_summary(COV, {B: {11}}),
+                "new_equivalents": [{"id": "bbbbbbbbbb", "source_file": "a/B.java", "class": "a.B", "line": 12,
+                                     "description": "negated conditional", "reason": "unreachable\n/merge"}]}
+        md = render_report(data)
+        assert "### Equivalent mutants declared by this change — review them" in md
+        assert "| `bbbbbbbbbb` | `a/B.java:12` | negated conditional | unreachable /merge |" in md

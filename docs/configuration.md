@@ -31,12 +31,14 @@ budgets of the generation loops — the only two settings TestBoost reads:
 ```yaml
 max_correction_retries: 3
 test_timeout_seconds: 300
+mutation_timeout_seconds: 3600
 ```
 
 | Setting | Default | Read by | Description |
 |---------|---------|---------|-------------|
 | `max_correction_retries` | `3` | `generate`, `killer` | Compile checks per generated test; at most `N - 1` LLM fixes run (a developer hint caps it to one fix) |
-| `test_timeout_seconds` | `300` | `generate` (runtime check), `validate` | Timeout of one test run (`mvn test`, `pytest`) |
+| `test_timeout_seconds` | `300` | `generate` (runtime check), `validate`, `check`, `gaps --coverage` | Timeout of one test run (`mvn test`, `pytest`) |
+| `mutation_timeout_seconds` | `3600` | `mutate`, `check` | Timeout of a whole PIT run (a broken or hostile build must not hang a CI job) |
 
 Unknown keys, non-integer or non-positive values are ignored (the default
 applies), so a typo never breaks a run.

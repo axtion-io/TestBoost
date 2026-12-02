@@ -35,7 +35,7 @@ bash scripts/tb-init.sh <project_path>
 1. **STOP IMMEDIATELY** — do NOT attempt to initialize the session yourself
 2. **Report the error** to the user exactly as printed by TestBoost
 3. **Do NOT create** `.testboost/` directories, `spec.md` files, or any session artifacts manually
-4. **Suggest** the user check their TestBoost installation and run `python -m testboost init <path>` directly
+4. **Suggest** the user check their TestBoost installation and run `testboost init <path>` directly
 
 **You are NOT TestBoost. You are the assistant that calls TestBoost. If TestBoost fails, you fail.**
 

@@ -88,6 +88,23 @@ GitLab CI template to the new tag.
   smoke-tested in a clean venv).
 
 ### Security
+- MCP server: the CLI runs with `python -P` from a neutral directory — `python -m` imported a
+  `testboost/` package planted in the analysed project instead of TestBoost (code execution just by
+  using the plugin). The GitLab template calls the `testboost` entry point for the same reason.
+- GitLab `check` template split in two jobs: the MR's build runs without `GITLAB_TOKEN`; a separate
+  job with no checkout posts the report.
+- Everything posted on a merge request is neutralised against GitLab quick actions (`/approve`,
+  `/merge`…); a `question.json` not signed by TestBoost is not posted; report cells are one line.
+- `check --base` lists the equivalent mutants a change declares itself, with their reasons.
+- Malformed signatures (non-string, non-ASCII) are a mismatch instead of a crash; the webhook token
+  comparison likewise.
+- PIT runs under `mutation_timeout_seconds` (default 3600); Java parsing regexes are bounded
+  (quadratic on hostile sources).
+- GitHub Actions pinned to commit SHAs (TruffleHog was on `@main`), workflows read-only by default;
+  the GitHub template passes `base_ref` through `env` and does not persist the checkout token.
+- Dependencies: 80 known vulnerabilities (pip-audit) fixed by updates; the resume webhook moves to
+  fastapi 0.165 / starlette 1.10. Integrity tokens are documented for what they are: a guard against
+  hallucinated results, not authentication.
 - Resume webhook and `gitlab fetch-answer` refuse fork MRs and MRs of
   another branch (a fork branch named like a paused member branch could
   resume and push to it with the fork author's answer).

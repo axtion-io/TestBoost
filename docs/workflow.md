@@ -152,6 +152,14 @@ branch counts as covered and is listed), PIT restricted to the changed classes, 
 computed on the mutants of the changed lines. Declared equivalents (`testboost equivalent`, which
 also accepts the ids of the last `check`) leave the denominator.
 
+With `--base`, the report also lists the **guards removed or changed** by the change — an `if`
+whose body leaves (`return`, `throw`, `continue`, `break`), a lone `throw`, `requireNonNull`,
+`Preconditions.check…`, `assert` — at their line on the base side. It does not affect the verdict:
+removing a guard is sometimes right, but it also removes the mutants it carried, so the score can
+rise while less is checked (seen when agents deleted early returns to clear surviving mutants).
+A guard that reappears unchanged in the file (moved, re-indented) is not listed; one whose
+condition changed is. A change that only deletes code is judged too.
+
 `--classes` judges only those classes (combinable with `--base`). `--target-tests` restricts both
 JaCoCo and PIT to those test classes: how an agent measures the tests *it* wrote, alone.
 

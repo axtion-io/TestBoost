@@ -139,3 +139,15 @@ def test_coverage_counts_only_the_target_tests(demo):
     _rc, alone = _check(demo, classes=["io.testboost.demo.PromoCode"], no_mutation=True,
                         target_tests=["io.testboost.demo.ShippingTest"])
     assert alone["coverage"]["covered"] == 0          # ShippingTest never runs PromoCode
+
+
+def test_a_removed_guard_is_shown_to_the_reviewer(demo):
+    shipping = demo / "src/main/java/io/testboost/demo/Shipping.java"
+    shipping.write_text(shipping.read_text().replace(
+        "        if (orderCents < 0 || weightGrams <= 0) {\n"
+        "            throw new IllegalArgumentException(\"order amount must be >= 0 and weight > 0\");\n"
+        "        }\n", ""))
+    _rc, data = _check(demo, base="HEAD", no_mutation=True, min_coverage=0.0)
+    assert [(g["line"], g["code"].split(" {")[0]) for g in data["removed_guards"]] == [
+        (19, "if (orderCents < 0 || weightGrams <= 0)")]
+    assert "Guards removed or changed" in (demo / ".testboost/check/report.md").read_text()

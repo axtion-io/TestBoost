@@ -14,6 +14,9 @@ GitLab CI template to the new tag.
   per class with surviving mutants) and the expected test path; the host agent writes the tests;
   `generate --agent` / `killer --agent` register and compile them without any LLM call or API
   key. Default mode of the `/testboost.generate` and `/testboost.killer` slash commands.
+- `check --base` lists the guards a change removes or alters (`if … return/throw`, `throw`,
+  `requireNonNull`, `Preconditions`, `assert`) for the reviewer, without affecting the verdict; a
+  change that only deletes code is no longer "nothing to check".
 - **MCP server** (`pip install "testboost[mcp]"`, `testboost-mcp`, stdio): `check`, `pit_setup`
   and the agent-mode loop as tools, each running the CLI in a subprocess; no LLM call.
 - **Claude Code plugin** (`plugin/`, marketplace in `.claude-plugin/`): skills `check`,

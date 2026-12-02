@@ -123,6 +123,19 @@ def render_report(data: dict[str, Any]) -> str:
                   f"mutants detected{eq}) | {_verdict(mut['score'], data['min_mutation'])[1]} |")
     md.append("")
 
+    guards = data.get("removed_guards") or []
+    if guards:
+        md += ["### Guards removed or changed — review them", "",
+               "Not counted in the verdict. Removing a guard changes what happens for the inputs it "
+               "handled, and also removes the mutants it carried: the score can rise while less is "
+               "checked. Each one should be intentional — the case is still handled and tested, or "
+               "truly unreachable.", "",
+               "| File | Line (base) | Removed or changed |", "|---|---|---|"]
+        for g in guards:
+            code = g["code"].replace("|", "\\|")
+            md.append(f"| `{g['path']}` | {g['line']} | `{code}` |")
+        md.append("")
+
     uncovered = {p: f for p, f in cov["files"].items() if f["uncovered"]}
     if uncovered:
         md += ["### Uncovered lines", "", "| File | Lines |", "|---|---|"]
@@ -167,7 +180,7 @@ def _ranges(lines: list[int]) -> str:
 
 async def _cmd_check_async(args: argparse.Namespace) -> int:
     from src.java.coverage import read_reports, run_jacoco
-    from src.java.diff import changed_lines, class_name
+    from src.java.diff import changed_lines, class_name, removed_guards
     from src.java.pit import setup_problem
     from src.lib import equivalents
     from src.lib.bridge import get_plugin_for_session, run_mutation_testing
@@ -183,11 +196,15 @@ async def _cmd_check_async(args: argparse.Namespace) -> int:
 
     base = getattr(args, "base", None)
     scope = None
+    guards: list[dict] = []
     if base:
         try:
             scope = changed_lines(project_path, base)
+            guards = removed_guards(project_path, base)
         except (ValueError, FileNotFoundError, subprocess.TimeoutExpired) as e:
             return _error(str(e))
+        for g in guards:          # a change that only DELETES a guard is still a change to judge
+            scope.setdefault(g["path"], set())
         if not scope:
             print(f"No main Java source changed since {base}: nothing to check.")
             return EXIT_PASS
@@ -229,6 +246,8 @@ async def _cmd_check_async(args: argparse.Namespace) -> int:
         "base": base, "classes": classes, "min_coverage": args.min_coverage, "min_mutation": args.min_mutation,
         "coverage": coverage_summary(coverage, scope),
     }
+    if base:              # never blocking: for the reviewer (see render_report)
+        data["removed_guards"] = [g for g in guards if g["path"] in scope]
 
     if with_mutation:
         targets = sorted({c for p in scope for c in (class_name(p), class_name(p) + "$*")}) if scope else None

@@ -168,3 +168,71 @@ def test_classes_scope_finds_sources_in_any_module(tmp_path):
     assert class_scope(str(tmp_path), ["a.Invoice$Line"]) == {"billing/src/main/java/a/Invoice.java": {1, 2, 3}}
     with pytest.raises(ValueError, match="no source file for class a.Nope"):
         class_scope(str(tmp_path), ["a.Nope"])
+
+
+class TestRemovedGuards:
+    """Seen in the change benchmark: agents deleted early returns to make surviving mutants
+    disappear. Behaviour stayed right there, but the reviewer must see each removal."""
+
+    @staticmethod
+    def _diff(old_start, removed, added=(), path="src/main/java/a/B.java"):
+        body = "".join(f"-{r}\n" for r in removed) + "".join(f"+{a}\n" for a in added)
+        return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+                f"@@ -{old_start},{len(removed)} +{old_start},{len(added)} @@ class B {{\n{body}")
+
+    def test_block_guard_with_its_return(self):
+        from src.java.diff import find_removed_guards
+        diff = self._diff(37, ["        if (au.isBefore(du)) {", "            return resultat;", "        }"])
+        assert find_removed_guards(diff) == [
+            {"path": "src/main/java/a/B.java", "line": 37, "code": "if (au.isBefore(du)) { return resultat;"}]
+
+    def test_checks_that_throw(self):
+        from src.java.diff import find_removed_guards
+        diff = self._diff(10, ["    Objects.requireNonNull(du, \"du\");", "    throw new IllegalStateException(x);"])
+        assert [g["line"] for g in find_removed_guards(diff)] == [10, 11]
+
+    def test_a_moved_or_reindented_guard_is_not_reported(self):
+        from src.java.diff import find_removed_guards
+        diff = self._diff(5, ["  if (x < 0) return 0; // old"], ["        if (x < 0) return 0;"])
+        assert find_removed_guards(diff) == []
+
+    def test_changed_condition_with_its_unchanged_body(self):
+        """`if (jour < 0 || jour > 6) {` → `… > 4`: the throw line is not in the diff."""
+        from src.java.diff import find_removed_guards
+        diff = self._diff(3, ["    if (jour < 0 || jour > 6) {"], ["    if (jour < 0 || jour > 4) {"])
+        old = ["class B {", "  void m() {", "    if (jour < 0 || jour > 6) {",
+               "      throw new IllegalArgumentException();", "    }"]
+        assert find_removed_guards(diff) == []                          # body unknown without the base
+        assert find_removed_guards(diff, lambda path: old)[0]["code"] == \
+            "if (jour < 0 || jour > 6) { throw new IllegalArgumentException();"
+
+    def test_not_a_guard(self):
+        from src.java.diff import find_removed_guards
+        assert find_removed_guards(self._diff(1, ["    if (x) {", "      total++;", "    }"])) == []
+        assert find_removed_guards(self._diff(1, ["if (x) return;"], path="src/test/java/a/BTest.java")) == []
+
+    def test_on_a_real_repository(self, tmp_path):
+        from src.java.diff import removed_guards
+
+        def git(*a):
+            subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                           check=True, capture_output=True)
+        src = tmp_path / "src/main/java/a"
+        src.mkdir(parents=True)
+        (src / "B.java").write_text("class B {\n  int f(int x) {\n    if (x < 0) {\n      return 0;\n"
+                                    "    }\n    return x;\n  }\n}\n")
+        git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "base")   # noqa: E702
+        (src / "B.java").write_text("class B {\n  int f(int x) {\n    if (x < -1) {\n      return 0;\n"
+                                    "    }\n    return x;\n  }\n}\n")
+        assert removed_guards(str(tmp_path), "main") == [
+            {"path": "src/main/java/a/B.java", "line": 3, "code": "if (x < 0) { return 0;"}]
+
+
+def test_report_lists_removed_guards_without_changing_the_verdict():
+    data = {"base": "main", "min_coverage": 80, "min_mutation": 80, "passed": True,
+            "coverage": coverage_summary(COV, {B: {11}}),
+            "removed_guards": [{"path": B, "line": 37, "code": "if (a || b) { return x;"}]}
+    md = render_report(data)
+    assert md.startswith("## TestBoost check — PASSED")
+    assert "### Guards removed or changed — review them" in md
+    assert f"| `{B}` | 37 | `if (a \\|\\| b) {{ return x;` |" in md

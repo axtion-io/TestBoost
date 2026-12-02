@@ -18,6 +18,8 @@ not get from it.
    - **Uncovered lines**: tests that execute them are missing.
    - **Surviving mutants**: a change the tests ran but did not notice — a missing or too weak
      assertion. Offer to write the killing tests (skill `kill-mutants`).
+   - **Guards removed or changed**: ask whether each removal is intended (the case is still
+     handled and tested, or unreachable). Never remove a guard just to clear a surviving mutant.
    - A mutant no test can observe (e.g. sorting a list that is always built sorted) may be
      declared with `declare_equivalent` and a real reason — only with the user's agreement,
      never to make a number pass.

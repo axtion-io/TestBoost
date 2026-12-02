@@ -28,7 +28,7 @@ assignees: ''
 
 - **OS**: [e.g. Ubuntu 22.04, macOS 14, Windows 11]
 - **Python version**: [e.g. 3.11.5]
-- **TestBoost version**: [e.g. 0.2.0]
+- **TestBoost version**: [e.g. 0.3.0]
 - **LLM CLI**: [e.g. Claude Code 2.1, OpenCode 1.0, CLI only]
 - **LLM provider**: [e.g. Gemini, Claude, OpenAI]
 

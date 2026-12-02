@@ -6,7 +6,7 @@
 #
 #   include:
 #     - project: 'your-group/testboost'        # ← your mirror's path
-#       ref: 'main'
+#       ref: 'v0.3.0'
 #       file: 'templates/gitlab/testboost.yml'
 #
 #   stages: [test]   # ← if you already define stages, ADD test to your list
@@ -84,7 +84,7 @@
   variables:
     TESTBOOST_IMAGE: "python:3.11-slim"
     TESTBOOST_PROJECT: "$CI_PROJECT_DIR"
-    TESTBOOST_PACKAGE: "git+https://github.com/axtion-io/TestBoost.git@main"
+    TESTBOOST_PACKAGE: "git+https://github.com/axtion-io/TestBoost.git@v0.3.0"
     TESTBOOST_COMMIT_PATHS: "src/test"
     PIP_DISABLE_PIP_VERSION_CHECK: "1"
     GIT_TERMINAL_PROMPT: "0"

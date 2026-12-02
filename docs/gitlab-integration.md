@@ -87,7 +87,7 @@ default image is used. Shell executors are not supported as-is.
 
 **Network egress for pip.** Jobs install TestBoost with
 `pip install $TESTBOOST_PACKAGE`, defaulting to
-`git+https://github.com/axtion-io/TestBoost.git@main`. If your runners
+`git+https://github.com/axtion-io/TestBoost.git@v0.3.0`. If your runners
 cannot reach GitHub, point `TESTBOOST_PACKAGE` at your mirror:
 `git+https://<your-gitlab>/your-group/testboost.git@<tag>`.
 
@@ -153,7 +153,7 @@ In your project (or group) → Settings → CI/CD → Variables. Enable the
 ```yaml
 include:
   - project: 'your-group/testboost'   # ← your mirror (see Prerequisites)
-    ref: 'main'                       # ← or a pinned tag
+    ref: 'v0.3.0'                     # a release tag, never a branch
     file: 'templates/gitlab/testboost.yml'
 
 stages: [test]   # if you already define stages, ADD test to your list — don't replace it
@@ -330,10 +330,10 @@ Be clear about what protects what in the CI flow:
   secrets. Use a dedicated, ephemeral runner with restricted egress, a
   Project Access Token scoped to this project only, and an LLM key with a
   spending cap; do not run TestBoost on MRs from untrusted contributors.
-- **Pin the TestBoost version.** `TESTBOOST_PACKAGE` defaults to the
-  `main` branch: a change there runs in every consumer pipeline with its
-  secrets. Override it with a tag or commit SHA
-  (`git+https://…/TestBoost.git@<sha>`).
+- **Pin the TestBoost version.** `TESTBOOST_PACKAGE` and the `include:`
+  `ref` default to a release tag, never to `main` (a change there would run
+  in every consumer pipeline with its secrets). For the strictest pinning,
+  use a commit SHA (`git+https://…/TestBoost.git@<sha>`).
 - **Integrity tokens are a guardrail, not a proof.** `.tb_secret` lives in
   the project directory that the driving LLM CLI can read, and a token
   binds (step, session, timestamp) but not the step's output: a token

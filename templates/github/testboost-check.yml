@@ -30,7 +30,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install TestBoost
-        run: pip install "git+https://github.com/axtion-io/TestBoost.git@main"   # pin a tag in production
+        run: pip install "git+https://github.com/axtion-io/TestBoost.git@v0.3.0"   # a release tag, never a branch
       - name: Check the changed lines
         id: check
         env:

@@ -53,3 +53,19 @@ def test_installed_command_copies_match_the_templates(copy_dir):
         if copy_dir == ".opencode/commands":                # OpenCode adds an argument-hint line
             copy = [ln for ln in copy if not ln.startswith("argument-hint:")]
         assert copy == template.read_text().splitlines(), f"{copy_dir}/{template.name} drifted"
+
+
+def test_every_install_reference_pins_this_release():
+    """Security audit: installing TestBoost from `@main` runs whatever main holds next, with the
+    consumer's tokens. Every reference pins the tag of the current version."""
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["poetry"]["version"]
+    files = [PLUGIN / ".mcp.json", ROOT / "README.md", ROOT / "docs/gitlab-integration.md",
+             *(ROOT / "templates/gitlab").glob("*.yml"), *(ROOT / "templates/github").glob("*.yml")]
+    refs = []
+    for f in files:
+        text = f.read_text()
+        refs += [(f.name, r) for r in re.findall(r"TestBoost\.git@([\w.<>-]+)", text)]
+        refs += [(f.name, r) for r in re.findall(r"ref: '([^']+)'", text)]
+        refs += [(f.name, r) for r in re.findall(r"axtion-io/TestBoost/([^/\s]+)/templates", text)]
+    pinned = [(name, r) for name, r in refs if r not in ("<sha>", "<tag>")]
+    assert pinned and all(r == f"v{version}" for _, r in pinned), pinned

@@ -54,7 +54,7 @@ body:
     attributes:
       label: TestBoost Version
       description: What version of TestBoost are you using?
-      placeholder: "0.2.0"
+      placeholder: "0.3.0"
     validations:
       required: true
 

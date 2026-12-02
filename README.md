@@ -186,7 +186,7 @@ mirror, runners, token role: [GitLab Integration](./docs/gitlab-integration.md))
    ```yaml
    include:
      - project: 'your-group/testboost'   # your mirror of this repo
-       ref: 'main'
+       ref: 'v0.3.0'
        file: 'templates/gitlab/testboost.yml'
 
    stages: [test]

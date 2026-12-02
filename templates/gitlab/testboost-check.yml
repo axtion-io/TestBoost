@@ -1,7 +1,7 @@
 # TestBoost check — measured test quality of a merge request, as a sticky MR comment.
 #
 # include:
-#   - remote: https://raw.githubusercontent.com/axtion-io/TestBoost/main/templates/gitlab/testboost-check.yml
+#   - remote: https://raw.githubusercontent.com/axtion-io/TestBoost/v0.3.0/templates/gitlab/testboost-check.yml
 #
 # Judges only the lines the MR changes: JaCoCo line coverage + PIT mutation
 # score (declared equivalents excluded). The job fails below the thresholds.
@@ -17,7 +17,7 @@
 #   GITLAB_TOKEN            — Project Access Token, scope `api`, role Reporter (posts the comment)
 #   TESTBOOST_MIN_COVERAGE  — default 80
 #   TESTBOOST_MIN_MUTATION  — default 80
-#   TESTBOOST_PACKAGE       — pip requirement for TestBoost (pin a tag in production)
+#   TESTBOOST_PACKAGE       — pip requirement for TestBoost (a release tag, never a branch)
 
 testboost:check:
   image: $TESTBOOST_CHECK_IMAGE
@@ -26,7 +26,7 @@ testboost:check:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   variables:
     TESTBOOST_CHECK_IMAGE: "maven:3.9-eclipse-temurin-21"
-    TESTBOOST_PACKAGE: "git+https://github.com/axtion-io/TestBoost.git@main"
+    TESTBOOST_PACKAGE: "git+https://github.com/axtion-io/TestBoost.git@v0.3.0"
     TESTBOOST_MIN_COVERAGE: "80"
     TESTBOOST_MIN_MUTATION: "80"
     GIT_DEPTH: "0"                      # the merge base with the target branch is needed
@@ -60,7 +60,7 @@ testboost:report:
     action: prepare
   variables:
     GIT_STRATEGY: none                  # no checkout: nothing from the MR runs here
-    TESTBOOST_PACKAGE: "git+https://github.com/axtion-io/TestBoost.git@main"
+    TESTBOOST_PACKAGE: "git+https://github.com/axtion-io/TestBoost.git@v0.3.0"
   script:
     - pip install --quiet "$TESTBOOST_PACKAGE"
     - if [ -f .testboost/check/report.md ]; then testboost gitlab post-report .; fi

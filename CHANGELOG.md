@@ -3,11 +3,14 @@
 All notable changes to TestBoost are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer.
 
-Release process: bump `version` in `pyproject.toml`, update this file,
-tag `vX.Y.Z` on `main` after merge, and pin `TESTBOOST_PACKAGE` in the
-GitLab CI template to the new tag.
+Release process: bump `version` in `pyproject.toml` and `plugin/.claude-plugin/plugin.json`,
+point every install reference (plugin `.mcp.json`, CI templates, `include:` refs in the docs) at
+`vX.Y.Z` — `tests/unit/testboost/test_plugin_package.py` checks they agree — move [Unreleased]
+here, merge, then tag `vX.Y.Z` on `main`: the pins resolve only once the tag exists.
 
 ## [Unreleased]
+
+## [0.3.0] - 2026-12-02
 
 ### Added
 - **Agent mode**: `testboost context` writes one generation prompt per gap (or, with `--killer`,
